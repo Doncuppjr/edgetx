@@ -98,6 +98,9 @@ class Bluetooth
 
     void forwardTelemetry(const uint8_t * packet);
     void wakeup();
+#if !defined(PCBX9E)
+    void receiveTrainerBeforeMixer();
+#endif
     enum UpdateMethod : uint8_t { UPDATE_NONE=0, UPDATE_WIFI=1, UPDATE_BLE=2, UPDATE_UART=4, UPDATE_NRF_BLE=16 };
     void requestOta(UpdateMethod method=UPDATE_WIFI);
     uint8_t updateCapabilities = 0;

@@ -182,6 +182,9 @@ void mixerTask()
       DEBUG_TIMER_START(debugTimerMixer);
       mixerTaskLock();
 
+#if defined(BLUETOOTH) && !defined(PCBX9E)
+      bluetooth.receiveTrainerBeforeMixer();
+#endif
       doMixerCalculations();
 
       // Radio specific mixer actions
