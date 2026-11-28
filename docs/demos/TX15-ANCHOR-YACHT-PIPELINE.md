@@ -1,10 +1,9 @@
 # TX15, ANCHOR and YACHT bench reproduction
 
 This integration is maintained in the [Doncuppjr EdgeTX fork](https://github.com/Doncuppjr/edgetx).
-It includes local changes awaiting EdgeTX upstream acceptance. The
-[hardware-tested TX15 source](https://github.com/Doncuppjr/edgetx/tree/bench/tx15-anchor-yacht)
-is commit `d882f8a81` on the EdgeTX 2.12 line. Fork `main` carries the
-same integration adapted to its own source base.
+It includes local changes awaiting EdgeTX upstream acceptance. Both the [tested fork main build](https://github.com/Doncuppjr/edgetx/tree/6800f84eb8753890c7090562cd590663e9719098)
+and the earlier [EdgeTX 2.12 bench build](https://github.com/Doncuppjr/edgetx/tree/bench/tx15-anchor-yacht)
+were tested on the TX15.
 
 | Component | Source and build instructions |
 | --- | --- |
@@ -14,14 +13,13 @@ same integration adapted to its own source base.
 
 ## Build the TX15 firmware
 
-Clone the fork with submodules. For the exact hardware-tested radio source,
-check out `bench/tx15-anchor-yacht` and update the submodules. For the port
-on the fork's default branch, use `main`.
+Clone the fork with submodules. Check out the recorded main-build commit
+to reproduce the November 28 hardware test.
 
 ```sh
 git clone --recurse-submodules https://github.com/Doncuppjr/edgetx.git
 cd edgetx
-git switch bench/tx15-anchor-yacht
+git switch --detach 6800f84eb8753890c7090562cd590663e9719098
 git submodule update --init --recursive
 ```
 
@@ -76,6 +74,19 @@ The container writes `tx15-d882f8a81.uf2` in the checkout.
    **Bluetooth (Nordic DFU)** option uses Nordic Legacy BLE DFU. The
    ANCHOR guide provides the package commands and identifies the
    application-only image.
+
+## Fork main hardware validation
+
+On November 28, 2026, the RadioMaster TX15 ran fork commit `6800f84eb`
+with XIAO nRF52840 Sense boards for ANCHOR and YACHT. Both module-update
+tests transferred the same 301,576-byte SCI-enabled ANCHOR application.
+
+| Check | Result |
+| --- | --- |
+| Trainer after flashing TX15 | 875 µs connection interval at LE 2M, with 8 of 8 tagged test frames decoded |
+| USB module update | Nordic UART DFU negotiated 460800 baud. START through STOP took 23.518 s. The bridge sent all 593 expected HCI packets and recorded zero errors or overruns. |
+| Bluetooth module update | Nordic Legacy DFU wrote 244-byte packets. The bootloader validated the full image in 42.300 s and ANCHOR restarted after ACTIVATE. |
+| Trainer after each update | Trainer returned to 875 µs at LE 2M, with 8 of 8 tagged frames decoded after each update. Press Back after Bluetooth DFU to restore Trainer. |
 
 ## Reproduce the receiver latency benchmark
 
