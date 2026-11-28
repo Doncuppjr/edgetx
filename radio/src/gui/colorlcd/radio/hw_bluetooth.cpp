@@ -86,6 +86,16 @@ class BluetoothOtaDialog : public DynamicMessageDialog
             default: break;
           }
         }
+        if (bluetooth.updateMethod == Bluetooth::UPDATE_NRF_BLE &&
+            bluetooth.updateDfuAddress[0]) {
+          std::string address;
+          for (size_t i = 0; i < 12; i += 2) {
+            if (i) address += ':';
+            address.append(bluetooth.updateDfuAddress + i, 2);
+          }
+          return std::string("Use Nordic Legacy DFU with AdaDFU ") + address +
+                 ". Press Back after the transfer.";
+        }
         if (!bluetooth.updatePin[0]) return std::string("Preparing module...");
         return std::string(bluetooth.updateMethod == Bluetooth::UPDATE_WIFI ? "Wi-Fi password: BT" : "Bluetooth PIN: ") + bluetooth.updatePin;
       }, "Back closes this screen.")
@@ -152,6 +162,8 @@ BluetoothConfigWindow::BluetoothConfigWindow(Window* parent, FlexGridLayout& gri
         };
         if (bluetooth.updateCapabilities & Bluetooth::UPDATE_WIFI)
           menu->addLine("Wi-Fi", [=]() { start(Bluetooth::UPDATE_WIFI); });
+        if (bluetooth.updateCapabilities & Bluetooth::UPDATE_NRF_BLE)
+          menu->addLine("Bluetooth (Nordic DFU)", [=]() { start(Bluetooth::UPDATE_NRF_BLE); });
         if (bluetooth.updateCapabilities & Bluetooth::UPDATE_BLE)
           menu->addLine("Bluetooth", [=]() { start(Bluetooth::UPDATE_BLE); });
 #if defined(BLUETOOTH_USB_UPDATE)

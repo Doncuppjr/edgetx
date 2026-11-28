@@ -447,6 +447,7 @@ void Bluetooth::requestOta(UpdateMethod method)
   }
 #endif
   updatePin[0] = 0;
+  updateDfuAddress[0] = 0;
   updateFailed = false;
   otaRequested = true;
   initAttemptCount = 0;
@@ -481,6 +482,7 @@ void Bluetooth::cancelOta()
 
   otaRequested = false;
   updatePin[0] = 0;
+  updateDfuAddress[0] = 0;
   updateMethod = UPDATE_NONE;
   // Pulse the existing module enable line (TX15 PH11) to request exit.
   bluetoothDisable();
@@ -583,6 +585,7 @@ void Bluetooth::wakeup()
   if (!enabledByUser) {
     updateCapabilities = 0;
     updatePin[0] = 0;
+    updateDfuAddress[0] = 0;
     otaRequested = false;
     if (state != BLUETOOTH_STATE_OFF || initResetHold || initExhausted) {
       bluetoothDisable();
@@ -652,9 +655,18 @@ void Bluetooth::wakeup()
       updateFailed = true; cancelOta(); return;
     }
 #endif
+    if (updateMethod == UPDATE_NRF_BLE) {
+      if (const char* address = bluetoothNordicDfuAddress(line)) {
+        memcpy(updateDfuAddress, address, sizeof(updateDfuAddress));
+        otaRequested = false;
+        state = BLUETOOTH_STATE_OTA_ACTIVE;
+        return;
+      }
+    }
     const char *prefix = updateMethod == UPDATE_BLE ? "OK+UPDATE:BLE," : "OK+UPDATE:WIFI,";
     const size_t prefixLen = strlen(prefix);
-    bool validPin = line && !strncmp(line,prefix,prefixLen) &&
+    bool validPin = (updateMethod == UPDATE_BLE || updateMethod == UPDATE_WIFI) &&
+                    line && !strncmp(line,prefix,prefixLen) &&
                     strlen(line+prefixLen)==6 &&
                     strspn(line+prefixLen,"0123456789")==6;
     if (validPin) {
@@ -815,6 +827,7 @@ void Bluetooth::wakeup()
           return;
         }
         writeString(updateMethod == UPDATE_UART ? ((updateCapabilities & 8) ? "AT+UPDATE=UART,460800" : "AT+UPDATE=UART") :
+                    updateMethod == UPDATE_NRF_BLE ? "AT+UPDATE=NRFBLE" :
                     updateMethod == UPDATE_BLE ? "AT+UPDATE=BLE" : "AT+UPDATE=WIFI");
         otaRequestTime = now;
         state = BLUETOOTH_STATE_OTA_WAIT_ACK;
