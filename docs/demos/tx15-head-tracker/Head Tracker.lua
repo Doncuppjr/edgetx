@@ -14,7 +14,7 @@ local rowKeys = {
 
 local function quote(value)
   if value == nil then return "" end
-  if type(value) == "string" then return '"' .. value:gsub('"', '""') .. '"' end
+  if type(value) == "string" then return '"' .. string.gsub(value, '"', '""') .. '"' end
   return tostring(value)
 end
 
@@ -115,7 +115,7 @@ local function draw()
   value("Last frame", displayValue(d.frameAgeMs, " ms"), 12, 247)
   value("Checksum errors", displayValue(d.checksumErrors), 245, 247)
   lcd.drawText(12, 277, filename and "ENTER: Stop Log" or "ENTER: Start Log", INVERS)
-  lcd.drawText(12, 298, logError or (filename and filename:sub(7) or "CSV logging off"), SMLSIZE)
+  lcd.drawText(12, 298, logError or (filename and string.sub(filename, 7) or "CSV logging off"), SMLSIZE)
 end
 
 local function run(event)
