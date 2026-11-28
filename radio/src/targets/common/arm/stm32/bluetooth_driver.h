@@ -56,7 +56,7 @@ struct BluetoothUsbStats {
   uint32_t toModule, toHost, rxHighWater, txHighWater, usbPendingHighWater;
   uint32_t overruns, uartErrors, serviceGapMaxUs, hostQueueMaxUs, moduleQueueMaxUs;
 };
-bool bluetoothUsbStart();
+bool bluetoothUsbStart(uint32_t dfuBaud = 115200);
 void bluetoothUsbStop();
 bool bluetoothUsbOpen();
 bool bluetoothUsbSessionStarted();

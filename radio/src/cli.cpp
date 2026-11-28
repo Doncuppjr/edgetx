@@ -1735,6 +1735,34 @@ int cliSpaceMouse(const char ** argv)
 #endif
 
 #if defined(BLUETOOTH)
+int cliBtTime(const char ** argv)
+{
+  cliSerialPrint("BTCLOCK %lu", (unsigned long)timersGetUsTick());
+  return 0;
+}
+
+// Copy only a bounded page of tagged synthetic trainer decode events.
+int cliBtLat(const char ** argv)
+{
+  const uint32_t count = bluetooth.latWriteCount;
+  uint32_t begin = count > 40 ? count-40 : 0;
+  if (argv[1] && argv[1][0]) {
+    int requested = 0;
+    if (toInt(argv, 1, &requested) <= 0 || requested < 0) return -1;
+    begin = (uint32_t)requested;
+  }
+  if (begin + 40 < count) begin = count - 40;
+  cliSerialPrint("BTLAT count=%lu first=%lu", (unsigned long)count,(unsigned long)begin);
+  for (uint32_t index = begin; index < count && index < begin+40; ++index) {
+    if (count-index > Bluetooth::LAT_RING_SIZE) continue;
+    const auto r = bluetooth.latRing[index % Bluetooth::LAT_RING_SIZE];
+    cliSerialPrint("E %lu %u %lu", (unsigned long)index,(unsigned)r.sequence,
+                   (unsigned long)r.timestampUs);
+  }
+  cliSerialPrint("BTLAT END");
+  return 0;
+}
+
 int cliBlueTooth(const char ** argv)
 {
   int baudrate = 0;
@@ -1914,6 +1942,8 @@ const CliCommand cliCommands[] = {
 #endif
 #if defined(BLUETOOTH)
   { "bt", cliBlueTooth, "<baudrate>|<command>" },
+  { "bttime", cliBtTime, "local microsecond clock" },
+  { "btlat", cliBtLat, "tagged trainer decode events" },
 #endif
 #if defined(ACCESS_DENIED) && defined(DEBUG_CRYPT)
   { "crypt", cliCrypt, "<string to be encrypted>" },

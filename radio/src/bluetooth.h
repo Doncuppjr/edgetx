@@ -87,6 +87,11 @@ enum BluetoothStates {
 class Bluetooth
 {
   public:
+    static constexpr uint32_t LAT_RING_SIZE = 256;
+    struct LatEvent { uint32_t timestampUs; uint16_t sequence; uint16_t reserved; };
+    LatEvent latRing[LAT_RING_SIZE] = {};
+    volatile uint32_t latWriteCount = 0;
+    uint16_t latPrevious = 1500;
     void writeString(const char * str);
     char * readline(bool error_reset = true);
     void write(const uint8_t * data, uint8_t length);

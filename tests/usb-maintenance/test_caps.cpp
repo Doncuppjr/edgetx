@@ -1,6 +1,8 @@
 #include "../../radio/src/bluetooth_update_caps.h"
 #include <assert.h>
 int main() {
+ assert(bluetoothParseUpdateCaps("OK+CAPS:1,UPDATE_UART,UPDATE_UART460800")==12);
+ assert(bluetoothParseUpdateCaps("OK+CAPS:1,UPDATE_UART460800_EXTRA")==0);
  assert(bluetoothParseUpdateCaps(nullptr)==0);
  assert(bluetoothParseUpdateCaps("Central:123456789012")==0);
  assert(bluetoothParseUpdateCaps("OK+Txpw:2")==0);

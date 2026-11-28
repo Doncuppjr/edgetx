@@ -156,6 +156,13 @@ void Bluetooth::processTrainerFrame(const uint8_t * buffer)
   }
 
   trainerResetTimer();
+  const uint16_t ch8 = uint16_t(int(trainerInput[7]) + 1500);
+  if (ch8 >= 1001 && ch8 <= 1255 && ch8 != latPrevious) {
+    const uint32_t write = latWriteCount;
+    latRing[write % LAT_RING_SIZE] = {timersGetUsTick(), uint16_t(ch8-1000), 0};
+    latWriteCount = write + 1;
+  }
+  latPrevious = ch8;
 }
 
 void Bluetooth::appendTrainerByte(uint8_t data)
@@ -635,8 +642,9 @@ void Bluetooth::wakeup()
     }
     char * line = readline(false);
 #if defined(BLUETOOTH_USB_UPDATE)
-    if (updateMethod == UPDATE_UART && line && !strcmp(line, "OK+UPDATE:UART")) {
-      if (bluetoothUsbStart()) {
+    if (updateMethod == UPDATE_UART && line &&
+        !strcmp(line, (updateCapabilities & 8) ? "OK+UPDATE:UART,460800" : "OK+UPDATE:UART")) {
+      if (bluetoothUsbStart((updateCapabilities & 8) ? 460800 : 115200)) {
         otaRequested = false; state = BLUETOOTH_STATE_USB_ACTIVE;
         usbPhase = USB_WAITING; usbHostSeen = false; usbTransferred = 0;
         otaRequestTime = now; return;
@@ -806,7 +814,7 @@ void Bluetooth::wakeup()
           // legacy/unsupported module without sending any update command.
           return;
         }
-        writeString(updateMethod == UPDATE_UART ? "AT+UPDATE=UART" :
+        writeString(updateMethod == UPDATE_UART ? ((updateCapabilities & 8) ? "AT+UPDATE=UART,460800" : "AT+UPDATE=UART") :
                     updateMethod == UPDATE_BLE ? "AT+UPDATE=BLE" : "AT+UPDATE=WIFI");
         otaRequestTime = now;
         state = BLUETOOTH_STATE_OTA_WAIT_ACK;

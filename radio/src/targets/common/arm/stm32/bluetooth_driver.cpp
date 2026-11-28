@@ -141,6 +141,10 @@ static uint32_t btUsbConnectionEpoch = 0;
 static volatile bool btUsbSessionSeen = false;
 static uint32_t btUsbLastCycle = 0, btUsbOverrunBase = 0, btUsbErrorBase = 0;
 static BluetoothUsbHandshake btUsbHandshake;
+static uint32_t btUsbDfuBaud = 115200;
+static bool btUsbSwitchPending = false;
+static unsigned btUsbAckPos = 0;
+static uint32_t btUsbSwitchCycle = 0;
 
 static uint32_t btCyclesUs(uint32_t cycles) {
   return cycles / (SystemCoreClock / 1000000);
@@ -182,6 +186,12 @@ static void bluetoothUsbPoll()
   if (btUsbLastCycle)
     btMax(btUsbCounters.serviceGapMaxUs, btCyclesUs(cycle - btUsbLastCycle));
   btUsbLastCycle = cycle;
+  if (btUsbSwitchPending && btUsbAckPos == 13 &&
+      btCyclesUs(cycle - btUsbSwitchCycle) >= 20000 &&
+      STM32SerialDriver.txCompleted(_bt_usart_ctx)) {
+    STM32SerialDriver.setBaudrate(_bt_usart_ctx, btUsbDfuBaud);
+    btUsbSwitchPending = false;
+  }
   auto pending = usbSerialMaintenancePending();
   btMax(btUsbCounters.usbPendingHighWater, pending);
   btMax(btUsbCounters.hostQueueMaxUs, btCyclesUs(usbSerialMaintenanceAgeCycles()));
@@ -205,8 +215,9 @@ static void bluetoothUsbPoll()
       auto event = btUsbHandshake.feed(byte);
       if (event == BluetoothUsbHandshake::PROBE) {
         btUsbSessionSeen = true;
-        const char* banner = btUsbRom ? "OK+BRIDGE:2,115200,RECOVERY\r\n" :
-                                       "OK+BRIDGE:2,115200,READY\r\n";
+        char banner[64];
+        snprintf(banner, sizeof(banner), "OK+BRIDGE:2,%lu,%s\r\n",
+                 (unsigned long)btUsbDfuBaud, btUsbRom ? "RECOVERY" : "READY");
         for (const char* c=banner; *c; ++c) usbSerialMaintenanceWrite(*c);
       } else if (event == BluetoothUsbHandshake::STATUS) {
         char status[240];
@@ -242,8 +253,11 @@ static void bluetoothUsbPoll()
           ++btUsbCounters.toModule;
         }
         btUsbRom = true;
+        btUsbSwitchPending = btUsbDfuBaud != 115200;
+        btUsbAckPos = 0;
       }
     } else {
+      if (btUsbSwitchPending) break;
       if (!stm32SerialTrySendByte(_bt_usart_ctx, byte)) break;
       usbSerialMaintenanceConsume();
       ++btUsbCounters.toModule;
@@ -255,15 +269,22 @@ static void bluetoothUsbPoll()
     if (!STM32SerialDriver.getByte(_bt_usart_ctx, &byte)) break;
     if (!usbSerialMaintenanceWrite(byte)) { btUsbRecover = true; break; }
     ++btUsbCounters.toHost;
+    if (btUsbSwitchPending && btUsbAckPos < 13) {
+      static constexpr char ack[] = "OK+DOWNLOAD\r\n";
+      if (byte == ack[btUsbAckPos]) ++btUsbAckPos;
+      else btUsbAckPos = byte == ack[0] ? 1 : 0;
+      if (btUsbAckPos == 13) btUsbSwitchCycle = cycle;
+    }
   }
 }
-bool bluetoothUsbStart()
+bool bluetoothUsbStart(uint32_t dfuBaud)
 {
   if (!_bt_usart_ctx || btMaintenance) return false;
   uint32_t prim = __get_PRIMASK(); __disable_irq();
   STM32SerialDriver.deinit(_bt_usart_ctx);
   etx_serial_init cfg = {115200, ETX_Encoding_8N1, ETX_Dir_TX_RX, ETX_Pol_Normal};
   _bt_usart_ctx = STM32SerialDriver.init(REF_STM32_SERIAL_PORT(BTMaintenance), &cfg);
+  btUsbDfuBaud = dfuBaud; btUsbSwitchPending = false; btUsbAckPos = 0;
   btUsbCounters = {};
   btUsbRom = btUsbRecover = btUsbFinish = btUsbWasOpen = btUsbCompleting = false;
   btUsbLastCycle = 0; btUsbHandshake.reset(); btUsbSessionSeen = false;
