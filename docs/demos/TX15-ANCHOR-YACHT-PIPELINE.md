@@ -136,6 +136,19 @@ The active CSV grew from 392 to 2,483 bytes. The median and p95 differed
 by 0.248 ms and 0.131 ms respectively, within the 1.15–1.44 ms
 clock-alignment uncertainty. The test detected no logging penalty.
 
+## Optional QMC5883L on YACHT
+
+YACHT's Nordic firmware can use a QMC5883L on the XIAO Sense D4/D5 I²C bus
+to correct gyro yaw drift. Use the [YACHT calibration and verification guide](https://github.com/Doncuppjr/yacht/blob/main/nordic-sci/README.md#optional-qmc5883l-heading-reference)
+to fit the compass, align pitch and roll to the goggles, and reproduce
+the yaw recovery and motion tests. The device-specific calibration
+headers are generated on the bench. The existing Trainer pairing and
+Head Tracker App setup above also apply to the calibrated YACHT build.
+
+The calibrated YACHT negotiated 875 µs at LE 2M in the hardware test.
+The magnetometer and goggle trials measured sensor behavior on YACHT.
+The 500 Hz results below describe the earlier receiver latency benchmark.
+
 ## Reproduce the receiver latency benchmark
 
 ### Earlier full-resolution channel mapping
