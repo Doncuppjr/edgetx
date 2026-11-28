@@ -50,3 +50,6 @@ void bluetoothDisable();
 #else
   #define IS_BLUETOOTH_CHIP_PRESENT()     (true)
 #endif
+
+// TX15 diagnostic: UART4 receive byte counter (read-only CLI access).
+uint32_t bluetoothRxDiagnosticCount();

@@ -2189,7 +2189,120 @@ int cliSpaceMouse(const char ** argv)
 }
 #endif
 
+#if defined(PCBTX15) && defined(BLUETOOTH)
+// Temporary bench test. Requires AUX1/AUX2 None, Bluetooth Off,
+// no active RF use. Echo on UART5, USART3 and UART4 simultaneously.
+int cliUartEcho3(const char ** argv)
+{
+  cliSerialPrint("UART ECHO TEST: UART5/AUX1, USART3/AUX2, UART4/BT; 115200 8N1, 8 seconds");
+  cliSerialPrint("WARNING: bench only; AUX1/AUX2 must be None, Bluetooth Off");
+  const etx_serial_port_t* ports[2] = {auxSerialGetPort(0), auxSerialGetPort(1)};
+  void* ctx[2] = {nullptr, nullptr};
+  uint32_t counts[3] = {0,0,0};
+  const etx_serial_init cfg = {115200, ETX_Encoding_8N1, ETX_Dir_TX_RX, ETX_Pol_Normal};
+  watchdogSuspend(1100); // 11 seconds
+  vTaskSuspendAll(); // Prevent normal serial/BT tasks taking the ports during test
+  for (int i=0; i<2; i++) {
+    if (ports[i] && ports[i]->uart && ports[i]->uart->init)
+      ctx[i] = ports[i]->uart->init(ports[i]->hw_def, &cfg);
+  }
+  bluetoothInit(115200, true);
+  tmr10ms_t start = get_tmr10ms();
+  while ((uint32_t)(get_tmr10ms() - start) < 800) {
+    for (int i=0; i<2; i++) {
+      if (!ctx[i]) continue;
+      uint8_t b;
+      auto drv = ports[i]->uart;
+      if (drv->getByte(ctx[i], &b)>0) {
+        counts[i]++;
+        drv->sendByte(ctx[i], b);
+      }
+    }
+    uint8_t b;
+    if (bluetoothRead(&b)>0) {
+      counts[2]++;
+      bluetoothWrite(&b, 1);
+    }
+    WDG_RESET();
+  }
+  for(int i=0;i<2;i++) {
+    if(ctx[i]) {
+      if(ports[i]->uart->waitForTxCompleted) ports[i]->uart->waitForTxCompleted(ctx[i]);
+      ports[i]->uart->deinit(ctx[i]);
+    }
+  }
+  bluetoothDisable();
+  xTaskResumeAll();
+  watchdogSuspend(0);
+  cliSerialPrint("ECHO COMPLETE: UART5=%lu USART3=%lu UART4=%lu",
+    (unsigned long)counts[0], (unsigned long)counts[1], (unsigned long)counts[2]);
+  return 0;
+}
+#endif
+
+
+#if defined(PCBTX15) && defined(BLUETOOTH)
+// Bench-only full-duplex byte bridge: USART3 RX->UART4 TX and
+// UART4 RX->USART3 TX. No AT parsing and no line-ending modification.
+// Radio setup must leave AUX2=None and Bluetooth=Off to avoid contention.
+int cliUart3To4To3(const char ** argv)
+{
+  int btBaud = 115200;
+  if (argv[1] && argv[1][0]) {
+    if (toInt(argv,1,&btBaud) <= 0 ||
+        (btBaud != 9600 && btBaud != 57600 && btBaud != 115200)) {
+      cliSerialPrint("Usage: uartbridge [9600|57600|115200]");
+      return -1;
+    }
+  }
+  const etx_serial_port_t* aux2 = auxSerialGetPort(1);
+  if (!aux2 || !aux2->uart) {
+    cliSerialPrint("UART3/4 bridge: AUX2 missing");
+    return -1;
+  }
+  const etx_serial_init cfg = {115200, ETX_Encoding_8N1,
+                               ETX_Dir_TX_RX, ETX_Pol_Normal};
+  void* aux2ctx = aux2->uart->init(aux2->hw_def, &cfg);
+  if (!aux2ctx) {
+    cliSerialPrint("UART3/4 bridge: AUX2 busy, set it to None");
+    return -1;
+  }
+  bluetoothInit(btBaud, true);
+  cliSerialPrint("BRIDGE USART3=115200 8N1, UART4=%d 8N1; 30 seconds", btBaud);
+  cliSerialPrint("USART3 RX PB11 -> UART4 TX PB9; UART4 RX PB8 -> USART3 TX PB10");
+  uint32_t forward34 = 0, forward43 = 0;
+  tmr10ms_t start = get_tmr10ms();
+  while ((uint32_t)(get_tmr10ms()-start) < 3000) {
+    uint8_t b;
+    // Only forward received bytes. No echo and no framing conversion.
+    for (int n=0; n<32 && aux2->uart->getByte(aux2ctx,&b)>0; ++n) {
+      bluetoothWrite(&b,1);
+      ++forward34;
+    }
+    for (int n=0; n<32 && bluetoothRead(&b)>0; ++n) {
+      aux2->uart->sendByte(aux2ctx,b);
+      ++forward43;
+    }
+    WDG_RESET();
+    delay_ms(1); // Scheduler and timers must remain running
+  }
+  if (aux2->uart->waitForTxCompleted)
+    aux2->uart->waitForTxCompleted(aux2ctx);
+  aux2->uart->deinit(aux2ctx);
+  bluetoothDisable();
+  cliSerialPrint("BRIDGE DONE: UART3->4=%lu UART4->3=%lu",
+                 (unsigned long)forward34,(unsigned long)forward43);
+  return 0;
+}
+#endif
+
 #if defined(BLUETOOTH)
+int cliBtRxStat(const char ** argv)
+{
+  cliSerialPrint("Bluetooth UART RX bytes: %lu", (unsigned long)bluetoothRxDiagnosticCount());
+  return 0;
+}
+
 int cliBlueTooth(const char ** argv)
 {
   int baudrate = 0;
@@ -2367,6 +2480,11 @@ const CliCommand cliCommands[] = {
 #endif
 #if defined(BLUETOOTH)
   { "bt", cliBlueTooth, "<baudrate>|<command>" },
+  { "btrx", cliBtRxStat, "show UART4 received bytes since boot" },
+#if defined(PCBTX15)
+  { "uarttest", cliUartEcho3, "echo on UART3/4/5 for 8 seconds (bench only)" },
+  { "uartbridge", cliUart3To4To3, "USART3 115200 <-> UART4 [9600|57600|115200], 30s" },
+#endif
 #endif
 #if defined(ACCESS_DENIED) && defined(DEBUG_CRYPT)
   { "crypt", cliCrypt, "<string to be encrypted>" },

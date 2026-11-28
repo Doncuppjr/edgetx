@@ -105,10 +105,15 @@ void bluetoothWrite(const void* buffer, uint32_t len)
   STM32SerialDriver.sendBuffer(_bt_usart_ctx, (const uint8_t*)buffer, len);
 }
 
+static volatile uint32_t btRxDiagnosticCounter = 0;
+uint32_t bluetoothRxDiagnosticCount() { return btRxDiagnosticCounter; }
+
 int bluetoothRead(uint8_t* data)
 {
   if (!_bt_usart_ctx) return 0;
-  return STM32SerialDriver.getByte(_bt_usart_ctx, data);
+  int received = STM32SerialDriver.getByte(_bt_usart_ctx, data);
+  if (received > 0) ++btRxDiagnosticCounter;
+  return received;
 }
 
 uint8_t bluetoothIsWriting(void)
