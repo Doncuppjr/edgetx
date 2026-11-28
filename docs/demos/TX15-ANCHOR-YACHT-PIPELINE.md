@@ -13,13 +13,14 @@ were tested on the TX15.
 
 ## Build the TX15 firmware
 
-Clone the fork with submodules. Check out the recorded main-build commit
-to reproduce the November 28 hardware test.
+Clone the fork with submodules. Use main for the trainer UART change and
+500 Hz bench setup. For the recorded module-update tests, check out
+commit `6800f84eb8753890c7090562cd590663e9719098` before building.
 
 ```sh
 git clone --recurse-submodules https://github.com/Doncuppjr/edgetx.git
 cd edgetx
-git switch --detach 6800f84eb8753890c7090562cd590663e9719098
+git switch main
 git submodule update --init --recursive
 ```
 
@@ -90,6 +91,8 @@ tests transferred the same 301,576-byte SCI-enabled ANCHOR application.
 
 ## Reproduce the receiver latency benchmark
 
+### Earlier full-resolution channel mapping
+
 Use a TX15 bench model with trainer input 8 routed to RF channel 11 for
 the diagnostic sequence, and trainer roll (input 1) routed to RF
 channel 12. Use full-resolution channels at ordinary scaling. Bind an
@@ -113,6 +116,88 @@ submission to receiver output, at about 334 CRSF channel frames per
 second. Timing distributions depend on the radio model and ELRS packet
 configuration. A receiver match requires both the sequence tag and the
 expected roll value.
+
+### 500 Hz bench model
+
+Build the TX15 firmware from this fork's `main` using the instructions
+above. Commit `bd711ea908e915e3d0594e12d2618a85e65111b2` contains the
+UART scheduling change. The UART drain runs inside the mixer task
+immediately before mixer calculations. The ELRS module still controls the mixer cadence through
+CRSF mixer sync.
+
+Use a separate bench model with Bluetooth Trainer set to **Master/Bluetooth**.
+Assign these sources in **Mixes** at 100% weight, with no switch, offset,
+or trim. Set the output endpoints for CH1–CH4 to −97.8% and +97.8%
+to reproduce the tested model's scaling.
+
+| RF output | EdgeTX mix source | Purpose |
+| --- | --- | --- |
+| CH1 | TR8 | Diagnostic sequence tag |
+| CH2 | TR1 | Head tracker roll |
+| CH3 | TR2 | Head tracker pitch |
+| CH4 | TR3 | Head tracker yaw |
+| CH5 | MAX at −100% weight | Hold the bench model disarmed |
+
+Use the internal ELRS module and an ELRS 4.x serial receiver. The test
+used a Happymodel EP1/EP2 running ExpressLRS 4.1.0 in the FCC/ISM region.
+Set the **Packet Rate** to plain **500Hz** and **Switch Mode** to **Wide**.
+At this packet rate, CH1–CH4 carry proportional values in every RC
+packet. Connect receiver TX to the capture host's RX at 420000 baud.
+For the **333Hz Full** baseline, use a full-resolution switch mode
+and the same channel mapping.
+[ExpressLRS switch modes](https://www.expresslrs.org/software/switch-config/)
+
+Use the [YACHT capture tool at the recorded revision](https://github.com/Doncuppjr/yacht/blob/5fdadf0ecd873b034800a313c6156d03d5c96e74/nordic-sci/tools/measure_gyro_link.py).
+From that YACHT checkout, create a temporary copy that reads CH1 and CH2
+and applies the bench output scaling. Substitute your serial device paths.
+
+```sh
+capture_dir=$(mktemp -d)
+python3 -m venv "$capture_dir/venv"
+"$capture_dir/venv/bin/python" -m pip install pyserial
+capture_tool="$capture_dir/measure_gyro_link_ch1_ch2.py"
+python3 - "$capture_tool" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path('nordic-sci/tools/measure_gyro_link.py').read_text()
+for old, new, expected_count in (
+    ('((channels >> 110) & 2047, (channels >> 121) & 2047)',
+     '(channels & 2047, (channels >> 11) & 2047)', 1),
+    ('992 + 1.6 *', '992 + (1.6 * 0.978) *', 2),
+    ('abs(r[1] - expected_tag) <= 1.25', 'abs(r[1] - expected_tag) <= 2.5', 1),
+    ('abs(r[2] - expected_roll) <= 1.5', 'abs(r[2] - expected_roll) <= 2.5', 1),
+):
+    assert source.count(old) == expected_count, old
+    source = source.replace(old, new)
+Path(sys.argv[1]).write_text(source)
+PY
+PYTHONPATH="$PWD/nordic-sci/tools" "$capture_dir/venv/bin/python" "$capture_tool" gyro-link-500hz.json \
+  --count 160 --yacht /dev/ttyACM0 --tx15 /dev/ttyACM1 --receiver /dev/ttyAMA0
+```
+
+### Recorded 500 Hz results
+
+The November 28, 2026 runs used an instrumented build with the same
+trainer UART scheduling change and CH1/CH2 bench mapping. The test injects a
+synthetic roll gyro sample before fusion and ends at the first CRC-valid
+receiver frame with the matching tag and roll value. It uses USB clock
+alignment to compare timestamps from YACHT and the capture host.
+
+| Measurement | 333 Hz Full | 500 Hz |
+| --- | ---: | ---: |
+| Synthetic gyro sample to receiver CRSF, median | 9.247 ms | 6.920 ms |
+| Synthetic gyro sample to receiver CRSF, p95 | 11.535 ms | 8.371 ms |
+| Matched samples at TX15 | 160/160 | 160/160 |
+| Matched samples at receiver | 131/160 | 160/160 |
+| Receiver CRSF channel frames/s | 333.48 | 500.75 |
+| Receiver CRSF CRC errors during capture | 0 | 0 |
+
+The 500 Hz run reduced measured median latency by 2.327 ms and p95
+latency by 3.164 ms. The TX15 mixer period had a median of 2.00 ms
+at 500 Hz. The YACHT–ANCHOR link held at 875 µs and LE 2M in both runs.
+The latency statistics use the samples matched at the receiver.
+
 
 ## Earlier ESP32-C5 demonstration
 
