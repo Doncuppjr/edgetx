@@ -22,7 +22,7 @@ jobs:
 
       - name: Sync branches from upstream (hard reset)
         env:
-          BRANCHES: "main 2.11" # Add/modify branches here as needed
+          BRANCHES: "2.11" # main carries the fork integration and is maintained separately
         run: |
           git remote add upstream https://github.com/EdgeTX/edgetx.git
           git fetch upstream
