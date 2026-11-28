@@ -182,6 +182,10 @@ void mixerTask()
       DEBUG_TIMER_START(debugTimerMixer);
       mixerTaskLock();
 
+#if defined(BLUETOOTH)
+      if (bluetooth.mixerProbeActive)
+        bluetooth.recordMixerPass(timersGetUsTick());
+#endif
       doMixerCalculations();
 
       // Radio specific mixer actions

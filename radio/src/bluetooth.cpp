@@ -159,10 +159,41 @@ void Bluetooth::processTrainerFrame(const uint8_t * buffer)
   const uint16_t ch8 = uint16_t(int(trainerInput[7]) + 1500);
   if (ch8 >= 1001 && ch8 <= 1255 && ch8 != latPrevious) {
     const uint32_t write = latWriteCount;
-    latRing[write % LAT_RING_SIZE] = {timersGetUsTick(), uint16_t(ch8-1000), 0};
+    latRing[write % LAT_RING_SIZE] = {timersGetUsTick(), uint16_t(ch8-1000), 0, 0};
     latWriteCount = write + 1;
   }
   latPrevious = ch8;
+}
+
+void Bluetooth::startMixerProbe()
+{
+  mixerProbeActive = false;
+  memset(mixerProbeBins, 0, sizeof(mixerProbeBins));
+  mixerProbePasses = 0;
+  mixerProbeMinUs = 0;
+  mixerProbeMaxUs = 0;
+  mixerProbeFirstEvent = latWriteCount;
+  mixerProbeNextEvent = mixerProbeFirstEvent;
+  mixerProbeActive = true;
+}
+
+void Bluetooth::recordMixerPass(uint32_t timestampUs)
+{
+  if (mixerProbePasses++ != 0) {
+    const uint32_t period = timestampUs - mixerProbePreviousUs;
+    const uint32_t bin = std::min(period / MIXER_BIN_WIDTH_US, MIXER_BIN_COUNT - 1);
+    mixerProbeBins[bin]++;
+    if (mixerProbeMinUs == 0 || period < mixerProbeMinUs) mixerProbeMinUs = period;
+    if (period > mixerProbeMaxUs) mixerProbeMaxUs = period;
+  }
+  mixerProbePreviousUs = timestampUs;
+  const uint32_t count = latWriteCount;
+  if (count - mixerProbeNextEvent > LAT_RING_SIZE)
+    mixerProbeNextEvent = count - LAT_RING_SIZE;
+  for (; mixerProbeNextEvent != count; ++mixerProbeNextEvent) {
+    auto& event = latRing[mixerProbeNextEvent % LAT_RING_SIZE];
+    event.mixerWaitPlusOneUs = timestampUs - event.timestampUs + 1;
+  }
 }
 
 void Bluetooth::appendTrainerByte(uint8_t data)

@@ -88,9 +88,27 @@ class Bluetooth
 {
   public:
     static constexpr uint32_t LAT_RING_SIZE = 256;
-    struct LatEvent { uint32_t timestampUs; uint16_t sequence; uint16_t reserved; };
+    struct LatEvent {
+      uint32_t timestampUs;
+      uint16_t sequence;
+      uint16_t reserved;
+      uint32_t mixerWaitPlusOneUs;
+    };
     LatEvent latRing[LAT_RING_SIZE] = {};
     volatile uint32_t latWriteCount = 0;
+    static constexpr uint32_t MIXER_BIN_WIDTH_US = 10;
+    static constexpr uint32_t MIXER_BIN_COUNT = 512;
+    bool mixerProbeActive = false;
+    uint32_t mixerProbeBins[MIXER_BIN_COUNT] = {};
+    uint32_t mixerProbePasses = 0;
+    uint32_t mixerProbePreviousUs = 0;
+    uint32_t mixerProbeMinUs = 0;
+    uint32_t mixerProbeMaxUs = 0;
+    uint32_t mixerProbeFirstEvent = 0;
+    uint32_t mixerProbeNextEvent = 0;
+    void startMixerProbe();
+    void recordMixerPass(uint32_t timestampUs);
+
     uint16_t latPrevious = 1500;
     void writeString(const char * str);
     char * readline(bool error_reset = true);

@@ -31,6 +31,7 @@
 #include "hal/usb_driver.h"
 #include "hal/watchdog_driver.h"
 
+#include "mixer_scheduler.h"
 #include "edgetx.h"
 #include "os/sleep.h"
 #include "os/time.h"
@@ -2091,6 +2092,45 @@ int cliBtLat(const char ** argv)
   return 0;
 }
 
+int cliBtMix(const char ** argv)
+{
+  if (argv[1] && !strcmp(argv[1], "start")) {
+    mixerTaskLock();
+    bluetooth.startMixerProbe();
+    mixerTaskUnlock();
+    cliSerialPrint("BTMIX START %u", getMixerSchedulerPeriod());
+    return 0;
+  }
+  if (!argv[1] || strcmp(argv[1], "stop")) return -1;
+
+  mixerTaskLock();
+  bluetooth.mixerProbeActive = false;
+  mixerTaskUnlock();
+  const uint32_t count = bluetooth.mixerProbeNextEvent;
+  const uint32_t first = bluetooth.mixerProbeFirstEvent;
+  cliSerialPrint("BTMIX STOP %u %lu %lu %lu", getMixerSchedulerPeriod(),
+                 (unsigned long)bluetooth.mixerProbePasses,
+                 (unsigned long)bluetooth.mixerProbeMinUs,
+                 (unsigned long)bluetooth.mixerProbeMaxUs);
+  for (uint32_t i = 0; i < Bluetooth::MIXER_BIN_COUNT; ++i) {
+    if (bluetooth.mixerProbeBins[i]) {
+      cliSerialPrint("P %lu %lu", (unsigned long)(i * Bluetooth::MIXER_BIN_WIDTH_US),
+                     (unsigned long)bluetooth.mixerProbeBins[i]);
+    }
+  }
+  for (uint32_t i = first; i != count; ++i) {
+    if (bluetooth.latWriteCount - i > Bluetooth::LAT_RING_SIZE) continue;
+    const auto event = bluetooth.latRing[i % Bluetooth::LAT_RING_SIZE];
+    if (event.mixerWaitPlusOneUs) {
+      cliSerialPrint("M %u %lu %lu", (unsigned)event.sequence,
+                     (unsigned long)event.timestampUs,
+                     (unsigned long)(event.mixerWaitPlusOneUs - 1));
+    }
+  }
+  cliSerialPrint("BTMIX END");
+  return 0;
+}
+
 int cliBlueTooth(const char ** argv)
 {
   int baudrate = 0;
@@ -2290,6 +2330,7 @@ const CliCommand cliCommands[] = {
   { "bt", cliBlueTooth, "<baudrate>|<command>" },
   { "bttime", cliBtTime, "local microsecond clock" },
   { "btlat", cliBtLat, "tagged trainer decode events" },
+  { "btmix", cliBtMix, "start | stop mixer measurement" },
 #endif
 #if defined(ACCESS_DENIED) && defined(DEBUG_CRYPT)
   { "crypt", cliCrypt, "<string to be encrypted>" },
