@@ -88,6 +88,21 @@ class Bluetooth
     void wakeup();
     const char * flashFirmware(const char * filename, ProgressHandler progressHandler);
 
+    // Receive-path diagnostics. Written only on the mixer task, read by USB CLI.
+    volatile uint32_t decodedTrainerFrames = 0;
+    volatile uint32_t rejectedTrainerFrames = 0;
+    volatile uint32_t trainerDecodeLastUs = 0;
+    volatile uint32_t trainerDecodeMinGapUs = 0xffffffffU;
+    volatile uint32_t trainerDecodeMaxGapUs = 0;
+    volatile uint32_t trainerRxPolls = 0;
+    // Bench-only decoded trainer step log, populated in Bluetooth receiver.
+    // USB CLI reads later; no USB printing in the mixer callback.
+    static constexpr uint32_t LAT_RING_SIZE = 256;
+    struct LatEvent { uint32_t timestampUs; uint16_t sequence; uint16_t reserved; };
+    LatEvent latRing[LAT_RING_SIZE] = {};
+    volatile uint32_t latWriteCount = 0;
+    uint16_t latPrevious = 500; // neutral channel 8 is 1500, outside test sequence.
+
     volatile uint8_t state;
     char localAddr[LEN_BLUETOOTH_ADDR+1];
     char distantAddr[LEN_BLUETOOTH_ADDR+1];
@@ -118,6 +133,21 @@ class Bluetooth
     uint8_t buffer[BLUETOOTH_LINE_LENGTH+1];
     uint8_t bufferIndex = 0;
     tmr10ms_t wakeupTime = 0;
+    // Bounded, nonblocking Bluetooth startup. No retry loops in mixer task.
+    tmr10ms_t initStateEntered = 0;
+    uint8_t initObservedState = 0xff;
+    uint8_t initAttemptCount = 0;
+    // One additional bounded recovery is allowed after a *completed*
+    // role handshake. Otherwise a late ERROR cannot recover a module
+    // after the original two-attempt startup budget was spent.
+    bool initEverCompleted = false;
+    bool postInitRecoveryUsed = false;
+    bool initResetHold = false;
+    bool initExhausted = false;
+    bool initUserOffSeen = false;
+    // Track the selected Bluetooth role so direct TELEMETRY <-> TRAINER
+    // transitions re-run the AT handshake, just like OFF -> ON.
+    uint8_t activeBluetoothMode = 0xff;
     uint8_t crc;
 };
 

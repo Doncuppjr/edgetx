@@ -1735,6 +1735,153 @@ int cliSpaceMouse(const char ** argv)
 #endif
 
 #if defined(BLUETOOTH)
+// Snapshot and export normal UART4 Bluetooth traffic over USB, on demand.
+// No UART bridge, no changes to Bluetooth initialization state machine.
+int cliBtTrace(const char ** argv)
+{
+  if (argv[1] && !strcmp(argv[1], "clear")) {
+    bluetoothTraceClear();
+    cliSerialPrint("BTTRACE cleared");
+    return 0;
+  }
+  uint32_t count = bluetoothTraceCount();
+  uint32_t first = (count > 4096) ? count - 4096 : 0;
+  uint32_t begin = first;
+  if (argv[1] && argv[1][0]) {
+    int requested = 0;
+    if (toInt(argv, 1, &requested) <= 0 || requested < 0) {
+      cliSerialPrint("Usage: bttrace [clear|start-sequence]");
+      return -1;
+    }
+    begin = (uint32_t)requested;
+    if (begin < first) begin = first;
+  }
+  uint32_t end = begin + 16;
+  if (end > count || end < begin) end = count;
+  cliSerialPrint("BTTRACE count=%lu first=%lu page=%lu end=%lu",
+                 (unsigned long)count, (unsigned long)first,
+                 (unsigned long)begin, (unsigned long)end);
+  for (uint32_t i = begin; i < end; ++i) {
+    BluetoothTraceRecord r;
+    if (bluetoothTraceGet(i, &r))
+      cliSerialPrint("B %lu %lu %c %02X", (unsigned long)i,
+                     (unsigned long)r.tick10ms,
+                     r.direction ? 'T' : 'R', (unsigned)r.byte);
+  }
+  cliSerialPrint("BTTRACE end");
+  return 0;
+}
+
+// Bench-only continuous passive UART4 trace export. Runs on the USB CLI
+// task, not the Bluetooth task. Normal driver never waits for USB.
+// Each S line: first sequence, tick (10 ms), direction (T/R), hex bytes.
+// L lines report overwritten records; END summarizes loss and throughput.
+// Read-only diagnostic: separate transport, BT connection state and mixer input.
+int cliBtState(const char ** argv)
+{
+  cliSerialPrint("BTSTATE state=%u connected=%u generalMode=%u trainerMode=%u expectedMaster=%u",
+                 (unsigned)bluetooth.state,
+                 (unsigned)(bluetooth.state == BLUETOOTH_STATE_CONNECTED),
+                 (unsigned)g_eeGeneral.bluetoothMode,
+                 (unsigned)g_model.trainerData.mode,
+                 (unsigned)TRAINER_MODE_MASTER_BLUETOOTH);
+  cliSerialPrint("TRAINER valid=%u currentMode=%u traceCount=%lu",
+                 (unsigned)isTrainerValid(),
+                 (unsigned)currentTrainerMode,
+                 (unsigned long)bluetoothTraceCount());
+  cliSerialPrint("BTPERF ticks10ms=%lu decoded=%lu rejected=%lu rxPolls=%lu minGapUs=%lu maxGapUs=%lu",
+                 (unsigned long)get_tmr10ms(),
+                 (unsigned long)bluetooth.decodedTrainerFrames,
+                 (unsigned long)bluetooth.rejectedTrainerFrames,
+                 (unsigned long)bluetooth.trainerRxPolls,
+                 (unsigned long)(bluetooth.trainerDecodeMinGapUs == 0xffffffffU ? 0 : bluetooth.trainerDecodeMinGapUs),
+                 (unsigned long)bluetooth.trainerDecodeMaxGapUs);
+  for (int i = 0; i < 8; ++i) {
+    cliSerialPrint("TR%d=%d", i+1, (int)trainerInput[i]);
+  }
+  return 0;
+}
+
+// Host clock calibration: timestamp at USB command execution.
+int cliBtTime(const char ** argv)
+{
+  cliSerialPrint("BTCLOCK %lu", (unsigned long)timersGetUsTick());
+  return 0;
+}
+
+// Copy only a bounded page of tagged synthetic trainer decode events.
+int cliBtLat(const char ** argv)
+{
+  const uint32_t count = bluetooth.latWriteCount;
+  uint32_t begin = count > 40 ? count-40 : 0;
+  if (argv[1] && argv[1][0]) {
+    int requested = 0;
+    if (toInt(argv, 1, &requested) <= 0 || requested < 0) return -1;
+    begin = (uint32_t)requested;
+  }
+  if (begin + 40 < count) begin = count - 40;
+  cliSerialPrint("BTLAT count=%lu first=%lu", (unsigned long)count,(unsigned long)begin);
+  for (uint32_t index = begin; index < count && index < begin+40; ++index) {
+    if (count-index > Bluetooth::LAT_RING_SIZE) continue;
+    const auto r = bluetooth.latRing[index % Bluetooth::LAT_RING_SIZE];
+    cliSerialPrint("E %lu %u %lu", (unsigned long)index,(unsigned)r.sequence,
+                   (unsigned long)r.timestampUs);
+  }
+  cliSerialPrint("BTLAT END");
+  return 0;
+}
+
+int cliBtStream(const char ** argv)
+{
+  int seconds = 90;
+  if (argv[1] && argv[1][0]) {
+    if (toInt(argv, 1, &seconds) <= 0 || seconds < 1 || seconds > 600) {
+      cliSerialPrint("Usage: btstream [1..600 seconds]");
+      return -1;
+    }
+  }
+  uint32_t next = bluetoothTraceCount();
+  const uint32_t start = get_tmr10ms();
+  uint32_t lost = 0, sent = 0;
+  cliSerialPrint("BTSTREAM BEGIN next=%lu seconds=%d",(unsigned long)next, seconds);
+  while ((uint32_t)(get_tmr10ms() - start) < (uint32_t)seconds * 100) {
+    const uint32_t count = bluetoothTraceCount();
+    if (count - next > 4096) {
+      const uint32_t missed = (count - next) - 4096;
+      next = count - 4096;
+      lost += missed;
+      cliSerialPrint("L %lu %lu", (unsigned long)next, (unsigned long)missed);
+    }
+    if (next < count) {
+      BluetoothTraceRecord r;
+      if (!bluetoothTraceGet(next, &r)) { ++lost; ++next; continue; }
+      const uint32_t first = next;
+      const uint32_t tick = r.tick10ms;
+      const uint8_t direction = r.direction;
+      char hex[65];
+      static const char digits[] = "0123456789ABCDEF";
+      uint32_t n = 0;
+      do {
+        if (n && (r.tick10ms != tick || r.direction != direction)) break;
+        hex[n*2] = digits[(r.byte >> 4) & 15];
+        hex[n*2+1] = digits[r.byte & 15];
+        ++n; ++next; ++sent;
+        if (n >= 32 || next >= count) break;
+      } while (bluetoothTraceGet(next, &r));
+      hex[n*2] = '\0';
+      cliSerialPrint("S %lu %lu %c %s",(unsigned long)first,
+                     (unsigned long)tick, direction ? 'T' : 'R', hex);
+    } else {
+      sleep_ms(2);
+    }
+    if (!mixerTaskRunning()) WDG_RESET();
+  }
+  cliSerialPrint("BTSTREAM END next=%lu sent=%lu lost=%lu",
+                 (unsigned long)next, (unsigned long)sent,
+                 (unsigned long)lost);
+  return 0;
+}
+
 int cliBlueTooth(const char ** argv)
 {
   int baudrate = 0;
@@ -1856,7 +2003,48 @@ int cliResetGT911(const char** argv)
 }
 #endif
 
+#if defined(HAPTIC)
+int cliHapticTrace(const char ** argv)
+{
+  if (argv[1] && !strcmp(argv[1], "clear")) {
+    hapticTraceClear();
+    cliSerialPrint("HAPTICTRACE cleared");
+    return 0;
+  }
+  const uint32_t count=hapticTraceCount();
+  const uint32_t first=count>256 ? count-256 : 0;
+  uint32_t begin=first;
+  if (argv[1] && argv[1][0]) {
+    int requested=0;
+    if (toInt(argv,1,&requested)<=0 || requested<0) {
+      cliSerialPrint("Usage: haptictrace [clear|start-sequence]");
+      return -1;
+    }
+    begin=(uint32_t)requested;
+    if (begin<first) begin=first;
+  }
+  uint32_t end=begin+32;
+  if(end>count || end<begin)end=count;
+  cliSerialPrint("HAPTICTRACE count=%lu first=%lu page=%lu end=%lu",
+                 (unsigned long)count,(unsigned long)first,
+                 (unsigned long)begin,(unsigned long)end);
+  for(uint32_t i=begin;i<end;++i){
+    HapticTraceRecord r;
+    if(hapticTraceGet(i,&r))
+      cliSerialPrint("H %lu %lu %c %u %u %u %u",
+                     (unsigned long)i,(unsigned long)r.tick10ms,
+                     (char)r.kind,(unsigned)r.event,(unsigned)r.length,
+                     (unsigned)r.pause,(unsigned)r.flags);
+  }
+  cliSerialPrint("HAPTICTRACE end");
+  return 0;
+}
+#endif
+
 const CliCommand cliCommands[] = {
+#if defined(HAPTIC)
+  { "haptictrace", cliHapticTrace, "[clear|start-sequence] haptic/trainer events (32 per page)" },
+#endif
   { "beep", cliBeep, "[<frequency>] [<duration>]" },
   { "ls", cliLs, "<directory>" },
   { "read", cliRead, "<filename>" },
@@ -1894,6 +2082,11 @@ const CliCommand cliCommands[] = {
 #endif
 #if defined(BLUETOOTH)
   { "bt", cliBlueTooth, "<baudrate>|<command>" },
+  { "bttrace", cliBtTrace, "[clear|start-sequence] trace page (16 records)" },
+  { "btstream", cliBtStream, "[seconds] continuous Bluetooth trace to USB" },
+  { "btstate", cliBtState, "Bluetooth state and live trainer input" },
+  { "bttime", cliBtTime, "read local microsecond clock for latency calibration" },
+  { "btlat", cliBtLat, "[index] decoded synthetic trainer step events" },
 #endif
 #if defined(ACCESS_DENIED) && defined(DEBUG_CRYPT)
   { "crypt", cliCrypt, "<string to be encrypted>" },

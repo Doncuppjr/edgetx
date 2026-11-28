@@ -77,16 +77,25 @@ void checkTrainerSignalWarning()
   if (trainerInputValidityTimer && (trainerInputValidState == TRAINER_IN_IS_NOT_USED)) {
     trainerInputValidState = TRAINER_IN_IS_VALID;
     trainerStatus = TRAINER_CONNECTED;
+#if defined(HAPTIC)
+    hapticTraceLog('C',0);
+#endif
     AUDIO_TRAINER_CONNECTED();
   }
   else if (!trainerInputValidityTimer && (trainerInputValidState == TRAINER_IN_IS_VALID)) {
     trainerInputValidState = TRAINER_IN_IS_INVALID;
     trainerStatus = TRAINER_DISCONNECTED;
+#if defined(HAPTIC)
+    hapticTraceLog('L',0);
+#endif
     AUDIO_TRAINER_LOST();
   }
   else if (trainerInputValidityTimer && (trainerInputValidState == TRAINER_IN_IS_INVALID)) {
     trainerInputValidState = TRAINER_IN_IS_VALID;
     trainerStatus = TRAINER_RECONNECTED;
+#if defined(HAPTIC)
+    hapticTraceLog('B',0);
+#endif
     AUDIO_TRAINER_BACK();
   }
 }

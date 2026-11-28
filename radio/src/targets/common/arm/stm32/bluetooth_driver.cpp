@@ -28,6 +28,7 @@
 
 #include "board.h"
 #include "debug.h"
+#include "timers_driver.h"
 
 #define BT_USART_IRQ_PRIORITY 6
 
@@ -51,6 +52,26 @@ DEFINE_STM32_SERIAL_PORT(BTModule, btUSART, BT_RX_FIFO_SIZE, BT_TX_FIFO_SIZE);
 volatile uint8_t btChipPresent = 0;
 #endif
 
+// A passive 4096-byte-event circular log, no USB I/O in the UART path.
+// Sequence numbers let CLI detect when older data was overwritten.
+static constexpr uint32_t kBtTraceEntries = 4096;
+static BluetoothTraceRecord btTrace[kBtTraceEntries];
+static volatile uint32_t btTraceCount = 0;
+static inline void btTraceAppend(uint8_t direction, uint8_t b)
+{
+  uint32_t seq = btTraceCount;
+  btTrace[seq % kBtTraceEntries] = { (uint32_t)get_tmr10ms(), direction, b };
+  btTraceCount = seq + 1;
+}
+uint32_t bluetoothTraceCount() { return btTraceCount; }
+uint32_t bluetoothTraceGet(uint32_t sequence, BluetoothTraceRecord* out)
+{
+  uint32_t count = btTraceCount;
+  if (!out || sequence >= count || count - sequence > kBtTraceEntries) return 0;
+  *out = btTrace[sequence % kBtTraceEntries];
+  return 1;
+}
+void bluetoothTraceClear() { btTraceCount = 0; }
 void* _bt_usart_ctx = nullptr;
 
 void bluetoothInit(uint32_t baudrate, bool enable)
@@ -87,8 +108,11 @@ void bluetoothInit(uint32_t baudrate, bool enable)
 void bluetoothDisable()
 {
 #if defined(BT_EN_GPIO)
-  // close bluetooth (recent modules will go to bootloader mode)
+  // Set the inactive level BEFORE switching to output mode. On an MCU-only
+  // reboot the pin may still be an input; merely writing ODR is not enough
+  // to reset an already powered Bluetooth module.
   gpio_set(BT_EN_GPIO);
+  gpio_init(BT_EN_GPIO, GPIO_OUT, GPIO_PIN_SPEED_LOW);
 #endif
 #if defined(BT_PWR_GPIO)
   gpio_clear(BT_PWR_GPIO);
@@ -102,13 +126,17 @@ void bluetoothDisable()
 void bluetoothWrite(const void* buffer, uint32_t len)
 {
   if (!_bt_usart_ctx) return;
-  STM32SerialDriver.sendBuffer(_bt_usart_ctx, (const uint8_t*)buffer, len);
+  const uint8_t* p = (const uint8_t*)buffer;
+  for (uint32_t i = 0; i < len; ++i) btTraceAppend(1, p[i]);
+  STM32SerialDriver.sendBuffer(_bt_usart_ctx, p, len);
 }
 
 int bluetoothRead(uint8_t* data)
 {
   if (!_bt_usart_ctx) return 0;
-  return STM32SerialDriver.getByte(_bt_usart_ctx, data);
+  int n = STM32SerialDriver.getByte(_bt_usart_ctx, data);
+  if (n > 0) btTraceAppend(0, *data);
+  return n;
 }
 
 uint8_t bluetoothIsWriting(void)

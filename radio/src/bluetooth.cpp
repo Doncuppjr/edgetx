@@ -108,6 +108,16 @@ char * Bluetooth::readline(bool error_reset)
           BLUETOOTH_TRACE("BT Error..." CRLF);
 #else
           BLUETOOTH_TRACE("BT Reset..." CRLF);
+          // ERROR after a fully completed AT+ROLE handshake needs a fresh
+          // initialization budget. Grant this once per explicit user ON
+          // cycle; do not turn a missing module into an endless loop.
+          if (initEverCompleted && !postInitRecoveryUsed &&
+              (state == BLUETOOTH_STATE_IDLE ||
+               state == BLUETOOTH_STATE_CONNECTED ||
+               state == BLUETOOTH_STATE_DISCONNECTED)) {
+            initAttemptCount = 0;
+            postInitRecoveryUsed = true;
+          }
           bluetoothDisable();
           state = BLUETOOTH_STATE_OFF;
           wakeupTime = get_tmr10ms() + 100; /* 1s */
@@ -142,6 +152,25 @@ void Bluetooth::processTrainerFrame(const uint8_t * buffer)
   }
 
   trainerResetTimer();
+#if !defined(SIMU) && defined(STM32)
+  const uint32_t timestamp = timersGetUsTick();
+  if (trainerDecodeLastUs) {
+    const uint32_t gap = timestamp - trainerDecodeLastUs;
+    if (gap < trainerDecodeMinGapUs) trainerDecodeMinGapUs = gap;
+    if (gap > trainerDecodeMaxGapUs) trainerDecodeMaxGapUs = gap;
+  }
+  trainerDecodeLastUs = timestamp;
+  // Tagged synthetic sample on trainer CH8: 1001..1255.
+  // Copy the event without USB I/O or changing scheduling.
+  const uint16_t ch8 = uint16_t(int(trainerInput[7]) + 1500);
+  if (ch8 >= 1001 && ch8 <= 1255 && ch8 != latPrevious) {
+    const uint32_t write = latWriteCount;
+    latRing[write % LAT_RING_SIZE] = {timestamp, uint16_t(ch8-1000), 0};
+    latWriteCount = write + 1;
+  }
+  latPrevious = ch8;
+#endif
+  ++decodedTrainerFrames;
 }
 
 void Bluetooth::appendTrainerByte(uint8_t data)
@@ -229,6 +258,8 @@ void Bluetooth::processTrainerByte(uint8_t data)
       if (buffer[0] == TRAINER_FRAME) {
         processTrainerFrame(buffer);
       }
+    } else {
+      ++rejectedTrainerFrames;
     }
     dataState = STATE_DATA_IDLE;
   }
@@ -389,6 +420,13 @@ void Bluetooth::wakeup(void)
 #endif
 }
 #else // PCBX9E
+// Startup-only limits. Four attempts per initialization, then remain
+// quiescent until an explicit user mode transition or bounded recovery. All timing is in 10ms
+// ticks; no blocking sleep, busy-loop or continuous background polling.
+static constexpr tmr10ms_t BT_INIT_RESET_HOLD = 15;   // 150 ms
+static constexpr tmr10ms_t BT_INIT_STAGE_TIMEOUT = 400; // 4 sec
+static constexpr uint8_t BT_INIT_MAX_ATTEMPTS = 4;
+
 void Bluetooth::wakeup()
 {
   if (state != BLUETOOTH_STATE_OFF) {
@@ -399,13 +437,97 @@ void Bluetooth::wakeup()
 
   tmr10ms_t now = get_tmr10ms();
 
-  if (now < wakeupTime)
+  // Switching Bluetooth OFF is an explicit user rearm. A missing module
+  // must not cause repeated module resets or UART traffic while flying.
+  const uint8_t selectedMode = g_eeGeneral.bluetoothMode;
+  const bool enabledByUser = selectedMode != BLUETOOTH_OFF;
+  // A direct selection change between Trainer and Telemetry must reset the
+  // C5 and repeat AT+ROLE. Previously this only happened on OFF -> ON,
+  // leaving the C5 in its old role indefinitely while EdgeTX was IDLE.
+  const bool roleChangedWhileOn =
+      activeBluetoothMode != 0xff &&
+      activeBluetoothMode != BLUETOOTH_OFF &&
+      enabledByUser && activeBluetoothMode != selectedMode;
+  activeBluetoothMode = selectedMode;
+  if (roleChangedWhileOn) {
+    bluetoothDisable();
+    state = BLUETOOTH_STATE_OFF;
+    initUserOffSeen = true;
+    initAttemptCount = 0;
+    initExhausted = false;
+    initEverCompleted = false;
+    postInitRecoveryUsed = false;
+    initResetHold = false;
+    initObservedState = 0xff;
+    wakeupTime = now + BT_INIT_RESET_HOLD;
     return;
+  }
+  if (!enabledByUser) {
+    if (state != BLUETOOTH_STATE_OFF || initResetHold || initExhausted) {
+      bluetoothDisable();
+      state = BLUETOOTH_STATE_OFF;
+    }
+    initUserOffSeen = true;
+    initAttemptCount = 0;
+    initExhausted = false;
+    initEverCompleted = false;
+    postInitRecoveryUsed = false;
+    initResetHold = false;
+    initObservedState = 0xff;
+    wakeupTime = now + 10;
+    return;
+  }
+  // A real OFF->ON transition restores the startup attempt budget.
+  if (initUserOffSeen) {
+    initUserOffSeen = false;
+    initAttemptCount = 0;
+    initExhausted = false;
+    initEverCompleted = false;
+    postInitRecoveryUsed = false;
+    initResetHold = false;
+    initObservedState = 0xff;
+  }
+  // Drain trainer UART at the mixer frequent-actions cadence (nominally
+  // 5 ms) rather than the 50 ms Bluetooth control-state cadence.
+  // Keep AT initialization, pairing, and recovery on their existing timers.
+  if (state == BLUETOOTH_STATE_CONNECTED &&
+      g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
+      g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH) {
+    ++trainerRxPolls;
+    receiveTrainer();
+  }
+  if (initExhausted) return;
+  if (now < wakeupTime) return;
 
   wakeupTime = now + 5; /* 50ms default */
 
   if (state == BLUETOOTH_STATE_FLASH_FIRMWARE) {
     return;
+  }
+
+  // Only the initial AT configuration is subject to this watchdog.
+  // Discovery, pairing, and a connected trainer are never retried here.
+  const bool initializing = state >= BLUETOOTH_STATE_FACTORY_BAUDRATE_INIT &&
+                            state <= BLUETOOTH_STATE_ROLE_SENT;
+  if (initializing) {
+    if (initObservedState != state) {
+      initObservedState = state;
+      initStateEntered = now;
+    } else if ((tmr10ms_t)(now - initStateEntered) >= BT_INIT_STAGE_TIMEOUT) {
+      bluetoothDisable();
+      state = BLUETOOTH_STATE_OFF;
+      initObservedState = 0xff;
+      if (initAttemptCount >= BT_INIT_MAX_ATTEMPTS) {
+        initExhausted = true;
+        return;
+      }
+      // Hold the module disabled before the next, and final, attempt.
+      initResetHold = true;
+      wakeupTime = now + BT_INIT_RESET_HOLD;
+      return;
+    }
+  } else {
+    initObservedState = 0xff;
   }
 
 #if defined(BT_PWR_GPIO)
@@ -428,6 +550,20 @@ void Bluetooth::wakeup()
     wakeupTime = now + 10; /* 100ms */
   }
   else if (state == BLUETOOTH_STATE_OFF) {
+    // Even after an MCU-only reboot, establish a real GPIO OFF interval.
+    // bluetoothDisable() drives BT_EN_GPIO inactive on radios with that pin.
+    if (!initResetHold) {
+      bluetoothDisable();
+      initResetHold = true;
+      wakeupTime = now + BT_INIT_RESET_HOLD;
+      return;
+    }
+    initResetHold = false;
+    if (initAttemptCount >= BT_INIT_MAX_ATTEMPTS) {
+      initExhausted = true;
+      return;
+    }
+    ++initAttemptCount;
     bluetoothInit(BLUETOOTH_FACTORY_BAUDRATE, true);
     state = BLUETOOTH_STATE_FACTORY_BAUDRATE_INIT;
   }
@@ -452,7 +588,15 @@ void Bluetooth::wakeup()
         sendTrainer();
         wakeupTime = now + 2; /* 20ms */
       }
-      readline(); // to deal with "ERROR"
+      char * line = readline(); // includes legacy ERROR recovery
+      // Telemetry role uses plain UART status lines, unlike trainer's
+      // binary receive path. C5 sends DisConnected when a BLE client
+      // leaves. Do not remain stuck in CONNECTED or send AT+CON (which
+      // is trainer-central behavior); the peripheral keeps advertising.
+      if (g_eeGeneral.bluetoothMode == BLUETOOTH_TELEMETRY &&
+          line != nullptr && !strcmp(line, "DisConnected")) {
+        state = BLUETOOTH_STATE_IDLE;
+      }
     }
   }
   else {
@@ -492,6 +636,12 @@ void Bluetooth::wakeup()
                (!strncmp(line, "Central:", 8) ||
                 !strncmp(line, "Peripheral:", 11))) {
       state = BLUETOOTH_STATE_IDLE;
+      // Successful AT role setup closes the startup retry window. Keep
+      // postInitRecoveryUsed independent, so a late ERROR cannot trigger
+      // an unlimited number of additional startup sequences.
+      initAttemptCount = 0;
+      initExhausted = false;
+      initEverCompleted = true;
     } else if (state == BLUETOOTH_STATE_DISCOVER_REQUESTED) {
       writeString("AT+DISC?");
       state = BLUETOOTH_STATE_DISCOVER_SENT;
@@ -532,6 +682,10 @@ void Bluetooth::wakeup()
                (line != nullptr) && !strncmp(line, "Connected:", 10)) {
       strcpy(distantAddr, &line[10]); // TODO quick & dirty
       state = BLUETOOTH_STATE_CONNECTED;
+      // A confirmed BLE link is another definitive success condition.
+      // Do not reset the one-time post-init recovery budget here.
+      initAttemptCount = 0;
+      initExhausted = false;
       if (g_model.trainerData.mode == TRAINER_MODE_SLAVE_BLUETOOTH) {
         wakeupTime += 500; // it seems a 5s delay is needed before sending the 1st frame
       }

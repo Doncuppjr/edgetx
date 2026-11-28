@@ -34,6 +34,12 @@
 #define BT_TX_FIFO_SIZE    64
 #define BT_RX_FIFO_SIZE    256
 
+// Bench diagnostics: passive bounded RAM trace of normal Bluetooth driver.
+// Byte records carry 10 ms time ticks and a TX/RX direction marker.
+struct BluetoothTraceRecord { uint32_t tick10ms; uint8_t direction; uint8_t byte; };
+uint32_t bluetoothTraceCount();
+uint32_t bluetoothTraceGet(uint32_t sequence, BluetoothTraceRecord* out);
+void bluetoothTraceClear();
 void bluetoothInit(uint32_t baudrate, bool enable);
 void bluetoothWrite(const void* buffer, uint32_t length);
 int bluetoothRead(uint8_t* data);

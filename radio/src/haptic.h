@@ -67,6 +67,23 @@ class hapticQueue
     uint8_t queueHapticRepeat[HAPTIC_QUEUE_LENGTH];
 };
 
+// Bench-only haptic/trainer trace. Fixed in-memory ring, no USB I/O on
+// haptic/mixer paths. Events: E=audio/haptic event code, P=play request,
+// L=trainer lost, B=trainer back, C=trainer first connected.
+struct HapticTraceRecord {
+  uint32_t tick10ms;
+  uint8_t kind;
+  uint8_t event;
+  uint8_t length;
+  uint8_t pause;
+  uint8_t flags;
+};
+uint32_t hapticTraceCount();
+bool hapticTraceGet(uint32_t index, HapticTraceRecord* out);
+void hapticTraceClear();
+void hapticTraceLog(uint8_t kind, uint8_t event, uint8_t length=0,
+                    uint8_t pause=0, uint8_t flags=0);
+
 extern hapticQueue haptic;
 
 #define IS_HAPTIC_BUSY()     haptic.busy()
