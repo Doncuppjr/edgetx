@@ -34,6 +34,8 @@
 #include "switches.h"
 #include "input_mapping.h"
 #include "os/task.h"
+#include "mixer_scheduler.h"
+#include "tasks/mixer_task.h"
 #if defined(LED_STRIP_GPIO)
 #include "boards/generic_stm32/rgb_leds.h"
 #include "hal/rgbleds.h"
@@ -3305,6 +3307,71 @@ static int luaSetIMU_Y(lua_State* const L)
   { "EVT_"#xxx"_REPT",  LRO_NUMVAL(EVT_KEY_REPT(yyy)) },
 
 extern "C" {
+#if defined(BLUETOOTH) && !defined(PCBX9E)
+// Return a read-only snapshot of local and module diagnostics to Lua Apps.
+static int luaGetTrainerDiagnostics(lua_State *L)
+{
+  mixerTaskLock();
+  const auto snapshot = bluetooth.trainerDiagnostics;
+  const auto now = get_tmr10ms();
+  const auto mixerPeriod = getMixerSchedulerPeriod();
+  const bool connected = g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
+                         g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH &&
+                         snapshot.frames && now - snapshot.lastFrame < 25;
+  mixerTaskUnlock();
+
+  lua_createtable(L, 0, 19);
+  const auto put = [L](const char* key, uint32_t value) {
+    lua_pushinteger(L, value);
+    lua_setfield(L, -2, key);
+  };
+  const auto putBuild = [L](const char* key, uint32_t value) {
+    char text[9];
+    snprintf(text, sizeof(text), "%08lx", static_cast<unsigned long>(value));
+    lua_pushstring(L, text);
+    lua_setfield(L, -2, key);
+  };
+  lua_pushboolean(L, connected);
+  lua_setfield(L, -2, "connected");
+  put("frames", snapshot.frames);
+  put("checksumErrors", snapshot.checksumErrors);
+  put("mixerPeriodUs", mixerPeriod);
+  if (snapshot.frames) put("frameAgeMs", (now - snapshot.lastFrame) * 10);
+
+  const auto fresh = [&](unsigned index) {
+    return connected && snapshot.records[index].received &&
+           now - snapshot.records[index].updated < 250;
+  };
+  const auto& records = snapshot.records;
+  if (fresh(0)) {
+    putBuild("anchorBuild", records[0].first);
+    put("intervalUs", records[0].second);
+    put("phy", records[0].auxiliary);
+  }
+  if (fresh(1)) {
+    put("anchorReceived", records[1].first);
+    put("anchorSuperseded", records[1].second);
+  }
+  if (fresh(2)) {
+    put("anchorUartErrors", records[2].first);
+    put("anchorUartAborts", records[2].second);
+  }
+  if (fresh(3)) {
+    putBuild("yachtBuild", records[3].first);
+    put("yachtSamples", records[3].second);
+  }
+  if (fresh(4)) {
+    put("yachtSent", records[4].first);
+    put("yachtSkipped", records[4].second);
+  }
+  if (fresh(5)) {
+    put("yachtErrors", records[5].first);
+    put("anchorInvalid", records[5].second);
+  }
+  return 1;
+}
+#endif
+
 LROT_BEGIN(etxlib, NULL, 0)
   LROT_FUNCENTRY( getTime, luaGetTime )
   LROT_FUNCENTRY( getDateTime, luaGetDateTime )
@@ -3312,6 +3379,9 @@ LROT_BEGIN(etxlib, NULL, 0)
   LROT_FUNCENTRY( getRtcTime, luaGetRtcTime )
 #endif
   LROT_FUNCENTRY( getVersion, luaGetVersion )
+#if defined(BLUETOOTH) && !defined(PCBX9E)
+  LROT_FUNCENTRY( getTrainerDiagnostics, luaGetTrainerDiagnostics )
+#endif
   LROT_FUNCENTRY( getGeneralSettings, luaGetGeneralSettings )
   LROT_FUNCENTRY( getTouchEnabled, luaGetTouchEnabled )
   LROT_FUNCENTRY( getGlobalTimer, luaGetGlobalTimer )

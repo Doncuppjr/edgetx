@@ -156,14 +156,57 @@ void Bluetooth::processTrainerFrame(const uint8_t * buffer)
   }
 
   trainerResetTimer();
+  const uint32_t now = get_tmr10ms();
+  if (now - trainerDiagnostics.lastFrame > 100) {
+    for (auto& record : trainerDiagnostics.records)
+      record.received = false;
+  }
+  trainerDiagnostics.lastFrame = now;
+  ++trainerDiagnostics.frames;
+#if defined(DEBUG_TRAINER_TIMING)
   const uint16_t ch8 = uint16_t(int(trainerInput[7]) + 1500);
   if (ch8 >= 1001 && ch8 <= 1255 && ch8 != latPrevious) {
     const uint32_t write = latWriteCount;
-    latRing[write % LAT_RING_SIZE] = {timersGetUsTick(), uint16_t(ch8-1000), 0};
+    latRing[write % LAT_RING_SIZE] = {timersGetUsTick(), uint16_t(ch8-1000), 0, 0};
     latWriteCount = write + 1;
   }
   latPrevious = ch8;
+#endif
 }
+
+#if defined(DEBUG_TRAINER_TIMING)
+void Bluetooth::startMixerProbe()
+{
+  mixerProbeActive = false;
+  memset(mixerProbeBins, 0, sizeof(mixerProbeBins));
+  mixerProbePasses = 0;
+  mixerProbeMinUs = 0;
+  mixerProbeMaxUs = 0;
+  mixerProbeFirstEvent = latWriteCount;
+  mixerProbeNextEvent = mixerProbeFirstEvent;
+  mixerProbeActive = true;
+}
+
+void Bluetooth::recordMixerPass(uint32_t timestampUs)
+{
+  if (mixerProbePasses++ != 0) {
+    const uint32_t period = timestampUs - mixerProbePreviousUs;
+    const uint32_t bin = std::min(period / MIXER_BIN_WIDTH_US, MIXER_BIN_COUNT - 1);
+    mixerProbeBins[bin]++;
+    if (mixerProbeMinUs == 0 || period < mixerProbeMinUs) mixerProbeMinUs = period;
+    if (period > mixerProbeMaxUs) mixerProbeMaxUs = period;
+  }
+  mixerProbePreviousUs = timestampUs;
+  const uint32_t count = latWriteCount;
+  if (count - mixerProbeNextEvent > LAT_RING_SIZE)
+    mixerProbeNextEvent = count - LAT_RING_SIZE;
+  for (; mixerProbeNextEvent != count; ++mixerProbeNextEvent) {
+    auto& event = latRing[mixerProbeNextEvent % LAT_RING_SIZE];
+    event.mixerWaitPlusOneUs = timestampUs - event.timestampUs + 1;
+  }
+}
+
+#endif
 
 void Bluetooth::appendTrainerByte(uint8_t data)
 {
@@ -249,7 +292,17 @@ void Bluetooth::processTrainerByte(uint8_t data)
     if (crc == buffer[BLUETOOTH_PACKET_SIZE - 1]) {
       if (buffer[0] == TRAINER_FRAME) {
         processTrainerFrame(buffer);
+      } else if (buffer[0] == 0x91 && buffer[1] == 1 &&
+                 buffer[2] < TrainerDiagnostics::RECORD_COUNT) {
+        const auto read32 = [](const uint8_t* bytes) {
+          return uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) |
+                 (uint32_t(bytes[2]) << 16) | (uint32_t(bytes[3]) << 24);
+        };
+        trainerDiagnostics.records[buffer[2]] = {
+            read32(buffer + 3), read32(buffer + 7), get_tmr10ms(), buffer[11], true};
       }
+    } else {
+      ++trainerDiagnostics.checksumErrors;
     }
     dataState = STATE_DATA_IDLE;
   }

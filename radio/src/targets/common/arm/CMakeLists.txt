@@ -22,6 +22,10 @@ option(DEBUG_LATENCY "Debug latency" OFF)
 option(DEBUG_USB_INTERRUPTS "Count individual USB interrupts" OFF)
 option(DEBUG_TIMERS "Time critical parts of the code" OFF)
 option(DEBUG_BLUETOOTH "Debug Bluetooth" OFF)
+option(DEBUG_TRAINER_TIMING "Record per-frame Bluetooth trainer timing" OFF)
+if(DEBUG_TRAINER_TIMING)
+  add_definitions(-DDEBUG_TRAINER_TIMING)
+endif()
 
 if(INTERNAL_MODULES)
   # option to select the default internal module

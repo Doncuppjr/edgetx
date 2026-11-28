@@ -38,8 +38,10 @@ cmake --build build-tx15/arm-none-eabi --target firmware
 The resulting TX15 image is
 `build-tx15/arm-none-eabi/firmware.uf2`. Save your radio model/settings
 backup before switching firmware and use the TX15 UF2 bootloader for the
-radio image. The `CLI` option enables the `bttime` and `btlat`
-commands used by the YACHT timing tools.
+radio image. For the head-tracker timing tools on builds that include
+the [Head Tracker App](tx15-head-tracker/README.md), also set
+`-DDEBUG_TRAINER_TIMING=ON` in the TX15 firmware configuration. Both
+`CLI` and this flag are required for `bttime` and `btlat` on those builds.
 
 The 2.12 bench ref also builds with the EdgeTX development container
 used for the recorded TX15 CI run. From that checkout, on an x86-64 Docker
