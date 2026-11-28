@@ -530,6 +530,16 @@ void Bluetooth::cancelOta()
   wakeupTime = get_tmr10ms() + 180;
 }
 
+void Bluetooth::receiveTrainerBeforeMixer()
+{
+  if (state == BLUETOOTH_STATE_CONNECTED &&
+      g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
+      g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH &&
+      !otaRequested && !otaCancelRequested && !bluetoothIsWriting()) {
+    receiveTrainer();
+  }
+}
+
 void Bluetooth::wakeup()
 {
   // GUI dismissal must not wait for UART shutdown or the module reset hold.
@@ -641,14 +651,6 @@ void Bluetooth::wakeup()
     postInitRecoveryUsed = false;
     initResetHold = false;
     initObservedState = 0xff;
-  }
-  // Drain trainer data at the frequent mixer cadence (~5 ms) rather
-  // than the Bluetooth command-state cadence (~50 ms). AT setup and
-  // connection management remain on the existing wakeup schedule.
-  if (state == BLUETOOTH_STATE_CONNECTED &&
-      g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
-      g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH) {
-    receiveTrainer();
   }
   if (initExhausted) return;
   if (now < wakeupTime) return;
@@ -794,7 +796,7 @@ void Bluetooth::wakeup()
     wakeupTime = now + 10; /* 100ms */
   }
   else if (state == BLUETOOTH_STATE_CONNECTED) {
-    // Master Trainer RX is already serviced by the fast mixer path above.
+    // The mixer drains master trainer data immediately before calculations.
     if (g_eeGeneral.bluetoothMode != BLUETOOTH_TRAINER ||
         g_model.trainerData.mode != TRAINER_MODE_MASTER_BLUETOOTH) {
       if (g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER && g_model.trainerData.mode == TRAINER_MODE_SLAVE_BLUETOOTH) {

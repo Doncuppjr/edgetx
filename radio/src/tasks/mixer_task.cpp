@@ -183,6 +183,9 @@ void mixerTask()
       mixerTaskLock();
 
 #if defined(BLUETOOTH)
+#if !defined(PCBX9E)
+      bluetooth.receiveTrainerBeforeMixer();
+#endif
       if (bluetooth.mixerProbeActive)
         bluetooth.recordMixerPass(timersGetUsTick());
 #endif
