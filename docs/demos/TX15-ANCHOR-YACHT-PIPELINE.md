@@ -42,6 +42,19 @@ backup before switching firmware and use the TX15 UF2 bootloader for the
 radio image. The `CLI` option enables the `bttime` and `btlat`
 commands used by the YACHT timing tools.
 
+The 2.12 bench ref also builds with the EdgeTX development container
+used for the recorded TX15 CI run. From that checkout, on an x86-64 Docker
+host, run:
+
+```sh
+docker run --rm -v "$PWD:/src" -w /src \
+  -e SRCDIR=/src -e FLAVOR=tx15 -e FIRMARE_TARGET=firmware \
+  -e EXTRA_OPTIONS="-DCLI=ON -DBLUETOOTH=ON -DINTERNAL_GPS=ON" \
+  ghcr.io/edgetx/edgetx-dev:2.12 ./tools/build-gh.sh
+```
+
+The container writes `tx15-d882f8a81.uf2` in the checkout.
+
 ## Wire and connect the trainer
 
 1. Use two Seeed XIAO nRF52840 Sense boards and nRF Connect SDK 3.3.0 for
