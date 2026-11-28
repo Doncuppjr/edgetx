@@ -91,6 +91,51 @@ tests transferred the same 301,576-byte SCI-enabled ANCHOR application.
 | Bluetooth module update | Nordic Legacy DFU wrote 244-byte packets. The bootloader validated the full image in 42.300 s and ANCHOR restarted after ACTIVATE. |
 | Trainer after each update | Trainer returned to 875 µs at LE 2M, with 8 of 8 tagged frames decoded after each update. Press Back after Bluetooth DFU to restore Trainer. |
 
+## Head Tracker App
+
+Build the TX15 from this fork's `main`. For the Nordic firmware, the
+tested builds were [ANCHOR `d65fee61`](https://github.com/Doncuppjr/anchor/tree/d65fee612094b0a6dcb9d6ce5f9718364de04c12)
+and [YACHT `3c443893`](https://github.com/Doncuppjr/yacht/tree/3c44389377d682c8648b0f0a3b185c7b773c1e05).
+
+1. Copy [Head Tracker.lua](tx15-head-tracker/Head%20Tracker.lua) to
+   `/SCRIPTS/TOOLS/Head Tracker.lua` on the TX15 SD card.
+2. Select a model that uses Bluetooth master trainer and connect YACHT
+   through ANCHOR using the trainer setup above.
+3. Open **SYS → Apps → Head Tracker** in EdgeTX 3. Check the YACHT and
+   ANCHOR build IDs and the negotiated BLE interval. The App also shows
+   the TX15 model and firmware, trainer frame rate and age, mixer period,
+   and module diagnostic counters.
+4. Press **Enter** to start or stop CSV logging. The App shows the filename
+   and writes one row per second to `/LOGS/HeadTracker-*.csv` while it is open.
+
+Live statistics and CSV logging work with the default firmware settings.
+To reproduce the per-frame timing capture, use `CLI=ON` in the TX15 build
+above and enable the timing probe in the ARM build directory after
+`arm-none-eabi-configure` and before building `firmware`:
+
+```sh
+cmake -S . -B build-tx15/arm-none-eabi -DDEBUG_TRAINER_TIMING=ON
+```
+
+See the [App README](tx15-head-tracker/README.md) for the diagnostics protocol.
+
+### 500 Hz CSV logging test
+
+On November 28, 2026, the TX15 ran with the 500 Hz channel mapping below,
+the timing probe enabled, and the App open for both runs. YACHT used an
+875 µs BLE connection at LE 2M. Each run injected 160 tagged roll samples
+before YACHT's sensor fusion and timed each sample to the first matching
+CRSF channel frame from the ELRS receiver.
+
+| CSV logging | Median | p95 | Matched at TX15 and receiver | CRSF frames/s | CRC errors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 6.970 ms | 7.999 ms | 160/160 | 500.82 | 0 |
+| On | 6.722 ms | 7.868 ms | 160/160 | 500.80 | 0 |
+
+The active CSV grew from 392 to 2,483 bytes. The median and p95 differed
+by 0.248 ms and 0.131 ms respectively, within the 1.15–1.44 ms
+clock-alignment uncertainty. The test detected no logging penalty.
+
 ## Reproduce the receiver latency benchmark
 
 ### Earlier full-resolution channel mapping
