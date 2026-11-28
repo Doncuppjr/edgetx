@@ -50,3 +50,19 @@ void bluetoothDisable();
 #else
   #define IS_BLUETOOTH_CHIP_PRESENT()     (true)
 #endif
+
+#if defined(USB_SERIAL)
+struct BluetoothUsbStats {
+  uint32_t toModule, toHost, rxHighWater, txHighWater, usbPendingHighWater;
+  uint32_t overruns, uartErrors, serviceGapMaxUs, hostQueueMaxUs, moduleQueueMaxUs;
+};
+bool bluetoothUsbStart(uint32_t dfuBaud = 115200);
+void bluetoothUsbStop();
+bool bluetoothUsbOpen();
+bool bluetoothUsbSessionStarted();
+bool bluetoothUsbRomRequested();
+bool bluetoothUsbFinishRequested();
+bool bluetoothUsbRecovery();
+void bluetoothUsbSetRecovery();
+BluetoothUsbStats bluetoothUsbStats();
+#endif

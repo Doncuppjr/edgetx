@@ -69,3 +69,21 @@ void usbJoystickUpdate();
 
 // USB DFU
 int usbRegisterDFUMedia(const void* dfu_media);
+
+// Exclusive CDC maintenance owner. Ordinary CLI callbacks remain installed,
+// but are bypassed until End. OUT is NAKed while its packet is being drained.
+void usbSerialMaintenanceBegin(void (*poll)());
+void usbSerialMaintenanceEnd();
+bool usbSerialMaintenanceOpen();
+bool usbSerialMaintenanceRts();
+uint32_t usbSerialMaintenanceConnectionEpoch();
+bool usbSerialMaintenanceConfigured();
+bool usbSerialMaintenancePeek(uint8_t* byte);
+void usbSerialMaintenanceConsume();
+bool usbSerialMaintenanceWrite(uint8_t byte);
+// Called only after queued IN bytes have completed on USB. Discard cancels it.
+void usbSerialMaintenanceFlush(void (*complete)());
+void usbSerialMaintenanceDiscard();
+uint32_t usbSerialMaintenancePending();
+
+uint32_t usbSerialMaintenanceAgeCycles();

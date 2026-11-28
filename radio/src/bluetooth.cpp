@@ -21,10 +21,16 @@
 
 #include <stdio.h>
 #include "edgetx.h"
+#include "hal/bluetooth_usb_handshake.h"
 #include "io/frsky_firmware_update.h"
 #include "bluetooth_driver.h"
+#include "bluetooth_update_caps.h"
 #include "os/sleep.h"
 #include "trainer.h"
+#if defined(BLUETOOTH_USB_UPDATE)
+#include "hal/usb_driver.h"
+#include "serial.h"
+#endif
 
 #if defined(LOG_BLUETOOTH)
 extern FIL g_bluetoothFile;
@@ -108,6 +114,14 @@ char * Bluetooth::readline(bool error_reset)
           BLUETOOTH_TRACE("BT Error..." CRLF);
 #else
           BLUETOOTH_TRACE("BT Reset..." CRLF);
+          // A successful AT role handshake grants ONE subsequent ERROR
+          // recovery per enabled session; ignore repeated late errors.
+          // This guard does not limit ordinary connection/disconnection.
+          if (initEverCompleted) {
+            if (postInitRecoveryUsed) return nullptr;
+            initAttemptCount = 0;
+            postInitRecoveryUsed = true;
+          }
           bluetoothDisable();
           state = BLUETOOTH_STATE_OFF;
           wakeupTime = get_tmr10ms() + 100; /* 1s */
@@ -142,6 +156,13 @@ void Bluetooth::processTrainerFrame(const uint8_t * buffer)
   }
 
   trainerResetTimer();
+  const uint16_t ch8 = uint16_t(int(trainerInput[7]) + 1500);
+  if (ch8 >= 1001 && ch8 <= 1255 && ch8 != latPrevious) {
+    const uint32_t write = latWriteCount;
+    latRing[write % LAT_RING_SIZE] = {timersGetUsTick(), uint16_t(ch8-1000), 0};
+    latWriteCount = write + 1;
+  }
+  latPrevious = ch8;
 }
 
 void Bluetooth::appendTrainerByte(uint8_t data)
@@ -283,6 +304,11 @@ void Bluetooth::sendTrainer()
 
 void Bluetooth::forwardTelemetry(const uint8_t * packet)
 {
+  // Do not interleave live Telemetry with AT negotiation or module updating.
+  if (otaRequested || state == BLUETOOTH_STATE_OTA_WAIT_ACK ||
+      state == BLUETOOTH_STATE_OTA_ACTIVE ||
+      state == BLUETOOTH_STATE_USB_ACTIVE || usbPhase == USB_RESTARTING ||
+      usbPhase == USB_RESTART_FAILED) return;
   crc = 0x00;
 
   buffer[bufferIndex++] = START_STOP; // start byte
@@ -368,7 +394,8 @@ void Bluetooth::wakeup(void)
             state = BLUETOOTH_STATE_IDLE;
           }
           else {
-            bluetoothInit(BLUETOOTH_FACTORY_BAUDRATE, true);
+            updateCapabilities = 0;
+    bluetoothInit(BLUETOOTH_FACTORY_BAUDRATE, true);
             writeString("TTM:BPS-115200");
             state = BLUETOOTH_WAIT_BAUDRATE_CHANGE;
             waitEnd = get_tmr10ms() + 250; // 2.5s
@@ -389,8 +416,140 @@ void Bluetooth::wakeup(void)
 #endif
 }
 #else // PCBX9E
+// Startup-only limits. Four attempts per initialization, then remain
+// quiescent until an explicit user mode transition or bounded recovery.
+// All timings in 10ms ticks, no blocking sleep/poll.
+static constexpr tmr10ms_t BT_INIT_RESET_HOLD = 15; // 150ms
+static constexpr tmr10ms_t BT_INIT_STAGE_TIMEOUT = 400; // 4 seconds
+static constexpr uint8_t BT_INIT_MAX_ATTEMPTS = 4;
+
+void Bluetooth::requestOta(UpdateMethod method)
+{
+  if (state == BLUETOOTH_STATE_USB_ACTIVE) return;
+  if (g_eeGeneral.bluetoothMode == BLUETOOTH_OFF) return;
+  // Generic AT+OTA extension; complete normal AT setup first, before
+  // the module enters a binary streaming Trainer or Telemetry role.
+  if (!(updateCapabilities & method)) return;
+  otaCancelRequested = false;
+  updateMethod = method;
+  usbPhase = USB_NONE;
+#if defined(BLUETOOTH_USB_UPDATE)
+  if (method == UPDATE_UART) {
+    // Physical menu selection authorizes this session and selects CDC;
+    // this does not depend on CLI being present.
+    // Preserve an existing CDC connection: restarting it unnecessarily
+    // disconnects the host and races its re-enumeration. If switching away
+    // from another USB class, stop it once and let handleUsbConnection()
+    // perform serialInit()/usbStart() on the normal USB task path.
+    if (usbStarted() && getSelectedUsbMode() != USB_SERIAL_MODE)
+      usbStop();
+    setSelectedUsbMode(USB_SERIAL_MODE);
+  }
+#endif
+  updatePin[0] = 0;
+  updateDfuAddress[0] = 0;
+  updateFailed = false;
+  otaRequested = true;
+  initAttemptCount = 0;
+  initExhausted = false;
+  initEverCompleted = false;
+  postInitRecoveryUsed = false;
+  initUserOffSeen = false;
+  initObservedState = 0xff;
+  bluetoothDisable();
+  initResetHold = true;
+  state = BLUETOOTH_STATE_OFF;
+  wakeupTime = get_tmr10ms() + BT_INIT_RESET_HOLD;
+}
+
+void Bluetooth::cancelOta()
+{
+#if defined(BLUETOOTH_USB_UPDATE)
+  if (state == BLUETOOTH_STATE_USB_ACTIVE) {
+    if (bluetoothUsbRomRequested() && !bluetoothUsbFinishRequested()) {
+      // PH11 cannot reset a chip executing ROM. Preserve a retry route;
+      // never feed normal AT initialization into a bootloader.
+      bluetoothUsbSetRecovery(); usbPhase = USB_RECOVERY; return;
+    }
+    bluetoothUsbStop();
+    usbPhase = USB_NONE;
+  }
+#endif
+  if (!otaRequested &&
+      state != BLUETOOTH_STATE_OTA_WAIT_ACK &&
+      state != BLUETOOTH_STATE_OTA_ACTIVE &&
+      state != BLUETOOTH_STATE_USB_ACTIVE) return;
+
+  otaRequested = false;
+  updatePin[0] = 0;
+  updateDfuAddress[0] = 0;
+  updateMethod = UPDATE_NONE;
+  // Pulse the existing module enable line (TX15 PH11) to request exit.
+  bluetoothDisable();
+  state = BLUETOOTH_STATE_OFF;
+  initResetHold = true;
+  initUserOffSeen = false;
+  initAttemptCount = 0;
+  initExhausted = false;
+  initEverCompleted = false;
+  postInitRecoveryUsed = false;
+  initObservedState = 0xff;
+  // Allow adapters time to restart before beginning the UART handshake.
+  // 1.8s HIGH exceeds ANCHOR's debounce and stays below its 2.5s sleep limit.
+  wakeupTime = get_tmr10ms() + 180;
+}
+
 void Bluetooth::wakeup()
 {
+  // GUI dismissal must not wait for UART shutdown or the module reset hold.
+  if (otaCancelRequested) {
+    otaCancelRequested = false;
+#if defined(BLUETOOTH_USB_UPDATE)
+    bool completing = state == BLUETOOTH_STATE_USB_ACTIVE &&
+                      bluetoothUsbFinishRequested();
+    if (!completing)
+#endif
+      cancelOta();
+  }
+#if defined(BLUETOOTH_USB_UPDATE)
+  if (state == BLUETOOTH_STATE_USB_ACTIVE) {
+    // handleUsbConnection resets this on cable removal. Keep retries in CDC,
+    // even if the user's normal USB default is joystick or mass storage.
+    if (!usbStarted()) setSelectedUsbMode(USB_SERIAL_MODE);
+    auto now = get_tmr10ms();
+    auto stats = bluetoothUsbStats();
+    uint32_t total = stats.toHost + stats.toModule;
+    if (total != usbTransferred) { usbTransferred = total; otaRequestTime = now; }
+    if (bluetoothUsbFinishRequested()) {
+      // Host has verified flash contents and requested the module's software
+      // restart. Success is not displayed until the normal AT role handshake.
+      cancelOta();
+      updateMethod = UPDATE_UART; usbPhase = USB_RESTARTING;
+      otaRequestTime = now;
+      return;
+    }
+    bool open = bluetoothUsbOpen();
+    if (bluetoothUsbSessionStarted()) usbHostSeen = true;
+    if (bluetoothUsbRecovery() ||
+        (bluetoothUsbRomRequested() &&
+         (tmr10ms_t)(now - otaRequestTime) >= 30000)) {
+      bluetoothUsbSetRecovery(); usbPhase = USB_RECOVERY;
+    } else if (!bluetoothUsbRomRequested() &&
+               ((usbHostSeen && !open) ||
+                g_eeGeneral.bluetoothMode == BLUETOOTH_OFF ||
+                (tmr10ms_t)(now - otaRequestTime) >= 12000)) {
+      cancelOta();
+    } else {
+      usbPhase = bluetoothUsbRomRequested() ? USB_RUNNING : USB_WAITING;
+    }
+    return;
+  }
+#endif
+  if (usbPhase == USB_RESTARTING &&
+      bluetoothUsbRestartTimedOut<tmr10ms_t>(
+          get_tmr10ms(),otaRequestTime,initExhausted))
+    usbPhase = USB_RESTART_FAILED;
+
   if (state != BLUETOOTH_STATE_OFF) {
     if (bluetoothIsWriting()) {
       return;
@@ -399,13 +558,159 @@ void Bluetooth::wakeup()
 
   tmr10ms_t now = get_tmr10ms();
 
-  if (now < wakeupTime)
+  // Switching Bluetooth OFF is an explicit user rearm. A missing module
+  // must not cause repeated module resets or UART traffic while flying.
+  const uint8_t selectedMode = g_eeGeneral.bluetoothMode;
+  const bool enabledByUser = selectedMode != BLUETOOTH_OFF;
+  // Changing between active roles requires a fresh AT+ROLE handshake;
+  // otherwise EdgeTX updates its UI while the module stays in its old role.
+  const bool roleChangedWhileOn =
+      activeBluetoothMode != 0xff &&
+      activeBluetoothMode != BLUETOOTH_OFF &&
+      enabledByUser && activeBluetoothMode != selectedMode;
+  activeBluetoothMode = selectedMode;
+  if (roleChangedWhileOn) {
+    bluetoothDisable();
+    state = BLUETOOTH_STATE_OFF;
+    initUserOffSeen = true;
+    initAttemptCount = 0;
+    initExhausted = false;
+    initEverCompleted = false;
+    postInitRecoveryUsed = false;
+    initResetHold = false;
+    initObservedState = 0xff;
+    wakeupTime = now + BT_INIT_RESET_HOLD;
     return;
+  }
+  if (!enabledByUser) {
+    updateCapabilities = 0;
+    updatePin[0] = 0;
+    updateDfuAddress[0] = 0;
+    otaRequested = false;
+    if (state != BLUETOOTH_STATE_OFF || initResetHold || initExhausted) {
+      bluetoothDisable();
+      state = BLUETOOTH_STATE_OFF;
+    }
+    initUserOffSeen = true;
+    initAttemptCount = 0;
+    initExhausted = false;
+    initEverCompleted = false;
+    postInitRecoveryUsed = false;
+    initResetHold = false;
+    initObservedState = 0xff;
+    wakeupTime = now + 10;
+    return;
+  }
+  // A real OFF->ON transition restores the startup attempt budget.
+  if (initUserOffSeen) {
+    initUserOffSeen = false;
+    initAttemptCount = 0;
+    initExhausted = false;
+    initEverCompleted = false;
+    postInitRecoveryUsed = false;
+    initResetHold = false;
+    initObservedState = 0xff;
+  }
+  // Drain trainer data at the frequent mixer cadence (~5 ms) rather
+  // than the Bluetooth command-state cadence (~50 ms). AT setup and
+  // connection management remain on the existing wakeup schedule.
+  if (state == BLUETOOTH_STATE_CONNECTED &&
+      g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
+      g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH) {
+    receiveTrainer();
+  }
+  if (initExhausted) return;
+  if (now < wakeupTime) return;
 
   wakeupTime = now + 5; /* 50ms default */
 
   if (state == BLUETOOTH_STATE_FLASH_FIRMWARE) {
     return;
+  }
+  // After acknowledgement leave the module powered for Wi-Fi OTA.
+  // Switching Bluetooth Off explicitly exits the special radio state.
+  if (state == BLUETOOTH_STATE_OTA_ACTIVE) {
+    if (g_eeGeneral.bluetoothMode != BLUETOOTH_OFF) return;
+    otaRequested = false;
+    bluetoothDisable();
+    state = BLUETOOTH_STATE_OFF;
+    return;
+  }
+  if (state == BLUETOOTH_STATE_OTA_WAIT_ACK) {
+    if (g_eeGeneral.bluetoothMode == BLUETOOTH_OFF) {
+      otaRequested = false;
+      bluetoothDisable();
+      state = BLUETOOTH_STATE_OFF;
+      return;
+    }
+    char * line = readline(false);
+#if defined(BLUETOOTH_USB_UPDATE)
+    if (updateMethod == UPDATE_UART && line &&
+        !strcmp(line, (updateCapabilities & 8) ? "OK+UPDATE:UART,460800" : "OK+UPDATE:UART")) {
+      if (bluetoothUsbStart((updateCapabilities & 8) ? 460800 : 115200)) {
+        otaRequested = false; state = BLUETOOTH_STATE_USB_ACTIVE;
+        usbPhase = USB_WAITING; usbHostSeen = false; usbTransferred = 0;
+        otaRequestTime = now; return;
+      }
+      updateFailed = true; cancelOta(); return;
+    }
+#endif
+    if (updateMethod == UPDATE_NRF_BLE) {
+      if (const char* address = bluetoothNordicDfuAddress(line)) {
+        memcpy(updateDfuAddress, address, sizeof(updateDfuAddress));
+        otaRequested = false;
+        state = BLUETOOTH_STATE_OTA_ACTIVE;
+        return;
+      }
+    }
+    const char *prefix = updateMethod == UPDATE_BLE ? "OK+UPDATE:BLE," : "OK+UPDATE:WIFI,";
+    const size_t prefixLen = strlen(prefix);
+    bool validPin = (updateMethod == UPDATE_BLE || updateMethod == UPDATE_WIFI) &&
+                    line && !strncmp(line,prefix,prefixLen) &&
+                    strlen(line+prefixLen)==6 &&
+                    strspn(line+prefixLen,"0123456789")==6;
+    if (validPin) {
+      memcpy(updatePin,line+prefixLen,7);
+      otaRequested = false;
+      state = BLUETOOTH_STATE_OTA_ACTIVE;
+    } else if ((line && !strcmp(line, "ERROR")) ||
+               (tmr10ms_t)(now - otaRequestTime) >= 300) {
+      updateFailed = true;
+      // Unsupported module or no response: fall back to ordinary startup.
+      otaRequested = false;
+      bluetoothDisable();
+      state = BLUETOOTH_STATE_OFF;
+      wakeupTime = now + 15;
+    }
+    return;
+  }
+
+  // Only the initial AT configuration is subject to this watchdog.
+  // Discovery, pairing, and a connected trainer are never retried here.
+  const bool initializing = state >= BLUETOOTH_STATE_FACTORY_BAUDRATE_INIT &&
+                            state <= BLUETOOTH_STATE_ROLE_SENT;
+  if (initializing) {
+    if (initObservedState != state) {
+      initObservedState = state;
+      initStateEntered = now;
+    } else if ((tmr10ms_t)(now - initStateEntered) >= BT_INIT_STAGE_TIMEOUT) {
+      if (otaRequested) {
+        updateFailed = true; cancelOta(); return;
+      }
+      bluetoothDisable();
+      state = BLUETOOTH_STATE_OFF;
+      initObservedState = 0xff;
+      if (initAttemptCount >= BT_INIT_MAX_ATTEMPTS) {
+        initExhausted = true;
+        return;
+      }
+      // Hold the module disabled before the next, and final, attempt.
+      initResetHold = true;
+      wakeupTime = now + BT_INIT_RESET_HOLD;
+      return;
+    }
+  } else {
+    initObservedState = 0xff;
   }
 
 #if defined(BT_PWR_GPIO)
@@ -419,7 +724,7 @@ void Bluetooth::wakeup()
 
   if (g_eeGeneral.bluetoothMode == BLUETOOTH_OFF ||
       (g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
-       !IS_BLUETOOTH_TRAINER())) {
+       !IS_BLUETOOTH_TRAINER() && !otaRequested)) {
 
     if (state != BLUETOOTH_STATE_OFF) {
       bluetoothDisable();
@@ -428,6 +733,20 @@ void Bluetooth::wakeup()
     wakeupTime = now + 10; /* 100ms */
   }
   else if (state == BLUETOOTH_STATE_OFF) {
+    // Even after an MCU-only reboot, establish a real GPIO OFF interval.
+    // bluetoothDisable() drives BT_EN_GPIO inactive on radios with that pin.
+    if (!initResetHold) {
+      bluetoothDisable();
+      initResetHold = true;
+      wakeupTime = now + BT_INIT_RESET_HOLD;
+      return;
+    }
+    initResetHold = false;
+    if (initAttemptCount >= BT_INIT_MAX_ATTEMPTS) {
+      initExhausted = true;
+      return;
+    }
+    ++initAttemptCount;
     bluetoothInit(BLUETOOTH_FACTORY_BAUDRATE, true);
     state = BLUETOOTH_STATE_FACTORY_BAUDRATE_INIT;
   }
@@ -444,19 +763,35 @@ void Bluetooth::wakeup()
     wakeupTime = now + 10; /* 100ms */
   }
   else if (state == BLUETOOTH_STATE_CONNECTED) {
-    if (g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER && g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH) {
-      receiveTrainer();
-    }
-    else {
+    // Master Trainer RX is already serviced by the fast mixer path above.
+    if (g_eeGeneral.bluetoothMode != BLUETOOTH_TRAINER ||
+        g_model.trainerData.mode != TRAINER_MODE_MASTER_BLUETOOTH) {
       if (g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER && g_model.trainerData.mode == TRAINER_MODE_SLAVE_BLUETOOTH) {
         sendTrainer();
         wakeupTime = now + 2; /* 20ms */
       }
-      readline(); // to deal with "ERROR"
+      char * line = readline(); // also processes legacy ERROR recovery
+      // The Telemetry peripheral does not initiate its own reconnect.
+      // Return to IDLE so the next client's Connected: message is accepted.
+      if (g_eeGeneral.bluetoothMode == BLUETOOTH_TELEMETRY &&
+          line != nullptr && !strcmp(line, "DisConnected")) {
+        state = BLUETOOTH_STATE_IDLE;
+      }
     }
   }
   else {
     char * line = readline();
+    // NAME can leave a Central: line queued ahead of the TXPW reply.
+    // Accept passive capabilities during ROLE_SENT too; regular legacy
+    // initialization need not wait for an extension it never announces.
+    if ((state == BLUETOOTH_STATE_POWER_SENT || state == BLUETOOTH_STATE_ROLE_SENT) &&
+        line && !strncmp(line, "OK+CAPS:1,", 10)) {
+      updateCapabilities = bluetoothParseUpdateCaps(line);
+#if !defined(BLUETOOTH_USB_UPDATE)
+      updateCapabilities &= ~UPDATE_UART;
+#endif
+      return;
+    }
     if (state == BLUETOOTH_STATE_BAUDRATE_INIT) {
       char command[32];
       char * cur = strAppend(command, BLUETOOTH_COMMAND_NAME);
@@ -475,23 +810,54 @@ void Bluetooth::wakeup()
     } else if (state == BLUETOOTH_STATE_NAME_SENT && (line != nullptr) &&
                (!strncmp(line, "OK+", 3) || !strncmp(line, "Central:", 8) ||
                 !strncmp(line, "Peripheral:", 11))) {
+      // Each handshake must discover capabilities anew; a legacy module
+      // (or downgraded firmware) must not inherit a previous announcement.
+      updateCapabilities = 0;
       writeString("AT+TXPW2");
       state = BLUETOOTH_STATE_POWER_SENT;
     } else if (state == BLUETOOTH_STATE_POWER_SENT &&
                (line != nullptr) &&
                (!strncmp(line, "Central:", 8) ||
                 !strncmp(line, "Peripheral:", 11))) {
-      if (g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
-          g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH)
-        writeString("AT+ROLE1");
-      else
-        writeString("AT+ROLE0");
-      state = BLUETOOTH_STATE_ROLE_SENT;
+      if (otaRequested) {
+        if (!(updateCapabilities & updateMethod)) {
+          // This can be NAME's stale Central:. Await the fresh TXPW
+          // announcement/identity; the initialization watchdog bounds a
+          // legacy/unsupported module without sending any update command.
+          return;
+        }
+        writeString(updateMethod == UPDATE_UART ? ((updateCapabilities & 8) ? "AT+UPDATE=UART,460800" : "AT+UPDATE=UART") :
+                    updateMethod == UPDATE_NRF_BLE ? "AT+UPDATE=NRFBLE" :
+                    updateMethod == UPDATE_BLE ? "AT+UPDATE=BLE" : "AT+UPDATE=WIFI");
+        otaRequestTime = now;
+        state = BLUETOOTH_STATE_OTA_WAIT_ACK;
+      } else {
+        if (g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
+            g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH)
+          writeString("AT+ROLE1");
+        else
+          writeString("AT+ROLE0");
+        usbRoleAckSeen = false;
+        state = BLUETOOTH_STATE_ROLE_SENT;
+      }
+    } else if (state == BLUETOOTH_STATE_ROLE_SENT && line &&
+               !strncmp(line, "OK+Role:", 8)) {
+      usbRoleAckSeen = true;
     } else if (state == BLUETOOTH_STATE_ROLE_SENT &&
                (line != nullptr) &&
                (!strncmp(line, "Central:", 8) ||
                 !strncmp(line, "Peripheral:", 11))) {
+      if ((usbPhase == USB_RESTARTING || usbPhase == USB_RESTART_FAILED) &&
+          !usbRoleAckSeen) return;
       state = BLUETOOTH_STATE_IDLE;
+      if (usbPhase == USB_RESTARTING || usbPhase == USB_RESTART_FAILED)
+        usbPhase = USB_RESTORED;
+      // Successful AT role setup closes the startup retry window. Keep
+      // postInitRecoveryUsed independent, so a late ERROR cannot trigger
+      // an unlimited number of additional startup sequences.
+      initAttemptCount = 0;
+      initExhausted = false;
+      initEverCompleted = true;
     } else if (state == BLUETOOTH_STATE_DISCOVER_REQUESTED) {
       writeString("AT+DISC?");
       state = BLUETOOTH_STATE_DISCOVER_SENT;
@@ -532,6 +898,10 @@ void Bluetooth::wakeup()
                (line != nullptr) && !strncmp(line, "Connected:", 10)) {
       strcpy(distantAddr, &line[10]); // TODO quick & dirty
       state = BLUETOOTH_STATE_CONNECTED;
+      // A confirmed BLE link is another definitive success condition.
+      // Do not reset the one-time post-init recovery budget here.
+      initAttemptCount = 0;
+      initExhausted = false;
       if (g_model.trainerData.mode == TRAINER_MODE_SLAVE_BLUETOOTH) {
         wakeupTime += 500; // it seems a 5s delay is needed before sending the 1st frame
       }
@@ -816,6 +1186,9 @@ const char * Bluetooth::doFlashFirmware(const char * filename, ProgressHandler p
 
 const char * Bluetooth::flashFirmware(const char * filename, ProgressHandler progressHandler)
 {
+  if (otaRequested || state == BLUETOOTH_STATE_USB_ACTIVE ||
+      state == BLUETOOTH_STATE_OTA_WAIT_ACK || state == BLUETOOTH_STATE_OTA_ACTIVE)
+    return "Bluetooth UART owned by maintenance";
   progressHandler(getBasename(filename), STR_MODULE_RESET, 0, 0);
 
   state = BLUETOOTH_STATE_FLASH_FIRMWARE;

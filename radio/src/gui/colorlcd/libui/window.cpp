@@ -69,30 +69,24 @@ void Layer::push(Window* w)
 
 void Layer::pop(Window* w)
 {
-  if (stack.empty()) return;
+  for (auto layer = stack.begin(); layer != stack.end(); ++layer) {
+    if (layer->window != w) continue;
 
-  if (back() == w) {
-    lv_group_t* prevGroup = stack.back().prevGroup;
-    stack.pop_back();
-    w = back();
-    if (w) {
-      if (prevGroup) {
-        w->assignLvGroup(prevGroup, true);
-      } else if (!stack.empty()) {
-        w->assignLvGroup(stack.back().group, true);
-      } else {
-        lv_group_set_default(NULL);
-      }
+    auto above = std::next(layer);
+    if (above == stack.end()) {
+      // Restore the input group before destroying the active layer.
+      auto group = layer->prevGroup;
+      if (!group && layer != stack.begin())
+        group = std::prev(layer)->group;
+      w->assignLvGroup(group, true);
     } else {
-      lv_group_set_default(NULL);
-    }
-  } else {
-    for (auto layer = stack.crbegin(); layer != stack.crend(); layer++) {
-      if (layer->window == w) {
-        stack.erase(layer.base());
-        return;
+      // A USB/menu popup can disappear beneath another modal.
+      for (; above != stack.end(); ++above) {
+        if (above->prevGroup == layer->group)
+          above->prevGroup = layer->prevGroup;
       }
     }
+    stack.erase(layer);
     return;
   }
 }

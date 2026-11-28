@@ -24,6 +24,10 @@
 #include <stdint.h>
 #include "popups.h"
 
+#if defined(USB_SERIAL) && !defined(SIMU) && !defined(PCBX9E)
+#define BLUETOOTH_USB_UPDATE
+#endif
+
 
 enum BluetoothStates {
 #if defined(PCBX9E)
@@ -48,13 +52,16 @@ enum BluetoothStates {
   BLUETOOTH_STATE_CONNECTED,
   BLUETOOTH_STATE_DISCONNECTED,
   BLUETOOTH_STATE_CLEAR_REQUESTED,
-  BLUETOOTH_STATE_FLASH_FIRMWARE
+  BLUETOOTH_STATE_FLASH_FIRMWARE,
+  BLUETOOTH_STATE_OTA_WAIT_ACK,
+  BLUETOOTH_STATE_USB_ACTIVE,
+  BLUETOOTH_STATE_OTA_ACTIVE
 };
 
 #define LEN_BLUETOOTH_ADDR              16
 #define MAX_BLUETOOTH_DISTANT_ADDR      6
 #define BLUETOOTH_PACKET_SIZE           14
-#define BLUETOOTH_LINE_LENGTH           32
+#define BLUETOOTH_LINE_LENGTH           64
 #define BLUETOOTH_TRAINER_CHANNELS      8
 
 #if defined(LOG_BLUETOOTH)
@@ -80,12 +87,36 @@ enum BluetoothStates {
 class Bluetooth
 {
   public:
+    static constexpr uint32_t LAT_RING_SIZE = 256;
+    struct LatEvent { uint32_t timestampUs; uint16_t sequence; uint16_t reserved; };
+    LatEvent latRing[LAT_RING_SIZE] = {};
+    volatile uint32_t latWriteCount = 0;
+    uint16_t latPrevious = 1500;
     void writeString(const char * str);
     char * readline(bool error_reset = true);
     void write(const uint8_t * data, uint8_t length);
 
     void forwardTelemetry(const uint8_t * packet);
     void wakeup();
+    enum UpdateMethod : uint8_t { UPDATE_NONE=0, UPDATE_WIFI=1, UPDATE_BLE=2, UPDATE_UART=4, UPDATE_NRF_BLE=16 };
+    void requestOta(UpdateMethod method=UPDATE_WIFI);
+    uint8_t updateCapabilities = 0;
+    UpdateMethod updateMethod = UPDATE_NONE;
+    char updatePin[7] = {};
+    char updateDfuAddress[13] = {};
+    bool updateFailed = false;
+    void cancelOta();
+    void requestOtaCancel() { otaCancelRequested = true; }
+    volatile bool otaCancelRequested = false;
+    enum UsbPhase : uint8_t { USB_NONE, USB_WAITING, USB_RUNNING,
+                              USB_RECOVERY, USB_RESTARTING, USB_RESTORED, USB_RESTART_FAILED };
+    UsbPhase usbPhase = USB_NONE;
+    bool usbHostSeen = false;
+    bool usbRoleAckSeen = false;
+    uint32_t usbTransferred = 0;
+
+    bool otaRequested = false;
+    uint32_t otaRequestTime = 0;
     const char * flashFirmware(const char * filename, ProgressHandler progressHandler);
 
     volatile uint8_t state;
@@ -118,6 +149,17 @@ class Bluetooth
     uint8_t buffer[BLUETOOTH_LINE_LENGTH+1];
     uint8_t bufferIndex = 0;
     tmr10ms_t wakeupTime = 0;
+    // Nonblocking, bounded AT initialization.
+    tmr10ms_t initStateEntered = 0;
+    uint8_t initObservedState = 0xff;
+    uint8_t initAttemptCount = 0;
+    bool initEverCompleted = false;
+    // Separate guard against repeated late ERROR-triggered resets.
+    bool postInitRecoveryUsed = false;
+    bool initResetHold = false;
+    bool initExhausted = false;
+    bool initUserOffSeen = false;
+    uint8_t activeBluetoothMode = 0xff;
     uint8_t crc;
 };
 
