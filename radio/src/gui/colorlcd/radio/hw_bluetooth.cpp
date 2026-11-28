@@ -25,6 +25,7 @@
 #include "dialog.h"
 #include "edgetx.h"
 #include "getset_helpers.h"
+#include "menu.h"
 #include "static.h"
 #include "textedit.h"
 
@@ -113,7 +114,7 @@ class BluetoothOtaDialog : public DynamicMessageDialog
     // Close on the first Back event. The Bluetooth task owns cancellation,
     // including preserving an interrupted ROM session for installer retry.
     bluetooth.requestOtaCancel();
-    deleteLater();
+    BaseDialog::onCancel();
   }
   void onClicked() override { onCancel(); }
 };
