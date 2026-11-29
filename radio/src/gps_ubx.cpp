@@ -212,35 +212,47 @@ static void readNavSatByte(uint16_t position, uint8_t byte)
 static uint8_t monVerLen = 0;
 static char monVer[31];
 
-static void configureGps(bool detect)
+static uint8_t ubxParserState;
+static uint8_t configStep;
+static bool probeSent;
+static tmr10ms_t lastSatPoll;
+
+void gpsUbxReset()
 {
-  static int state = 0;
+  ubxParserState = 0;
+  configStep = 0;
+  probeSent = false;
+}
 
-  if (detect) state = 0;
-
-  auto txCompleted = gpsSerialDrv->txCompleted;
+void gpsUbxWakeup(bool detecting)
+{
+  bool (*txCompleted)(void*) = gpsSerialDrv->txCompleted;
   if (txCompleted && !txCompleted(gpsSerialCtx)) return;
 
-  switch (state) {
+  if (!probeSent) {
+    gpsSendMessage(0x0a04, 0, nullptr);  // UBX-MON-VER, read-only baud probe
+    probeSent = true;
+    return;
+  }
+  if (detecting) return;
+
+  switch (configStep) {
     case 0:
-      gpsSendMessage(0x0a04, 0, nullptr);
-      gpsSendMessage(0x0135, 0, nullptr);  // UBX-NAV-SAT poll (read-only)
-      ubxCfgMsg_t val;
-      val.msgClass = 0x01;
-      val.msgID = 0x07;
-      val.rate = 1;
-      gpsSendMessage(0x0601, sizeof(ubxCfgMsg_t), (uint8_t*)&val);
-      val.msgID = 0x04;
-      gpsSendMessage(0x0601, sizeof(ubxCfgMsg_t), (uint8_t*)&val);
-      state++;
+    case 1: {
+      ubxCfgMsg_t message{0x01, uint8_t(configStep == 0 ? 0x07 : 0x04), 1};
+      gpsSendMessage(0x0601, sizeof(message), reinterpret_cast<uint8_t*>(&message));
+      ++configStep;
+      return;
+    }
+    case 2:
+      ++configStep;
+      break;
+    default:
+      if (get_tmr10ms() - lastSatPoll < 300) return;
+      break;
   }
-  // Poll satellite reception every ~3s; no persistent receiver changes.
-  static tmr10ms_t lastSatPoll = 0;
-  if (!detect && get_tmr10ms() - lastSatPoll >= 300) {
-    lastSatPoll = get_tmr10ms();
-    if (!txCompleted || txCompleted(gpsSerialCtx))
-      gpsSendMessage(0x0135, 0, nullptr);
-  }
+  gpsSendMessage(0x0135, 0, nullptr);  // UBX-NAV-SAT, read-only
+  lastSatPoll = get_tmr10ms();
 }
 
 static void gpsProcessMessage(uint16_t msg_type, uint16_t msg_len,
@@ -283,12 +295,10 @@ static void gpsProcessMessage(uint16_t msg_type, uint16_t msg_len,
   }
 }
 
-bool gpsNewFrameUBX(uint8_t c, bool detect)
+bool gpsNewFrameUBX(uint8_t c)
 {
-  configureGps(detect);
-
+  auto& state = ubxParserState;
   const auto BUFFER_SIZE = 100u;
-  static int state = 0;
   static uint16_t msg_type;
   static uint16_t msg_len;
   static uint16_t msg_pos;
@@ -410,10 +420,7 @@ bool gpsNewFrameUBX(uint8_t c, bool detect)
     case 9:  // Discard message
       ck_b += (ck_a += c);
       msg_pos++;
-      if (msg_pos >= msg_len) {
-        state = 10;
-        result = true;
-      }
+      if (msg_pos >= msg_len) state = 10;
       break;
     case 10:  // Get checksum 1 of discarded message
       if (c == ck_a) {

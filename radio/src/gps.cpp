@@ -144,84 +144,73 @@ uint32_t GPS_coord_to_degrees(const char * coordinateString)
   return degrees * 1000000UL + (minutes * 100000UL + fractionalMinutes * 10UL) / 6;
 }
 
-static void changeBaudrate()
-{
-  const int baudrates_count = 5;
-  const uint32_t baudrates[] = {9600, 57600, 115200, 19200, 38400};
-  static uint8_t current_rate = 0;
+static constexpr uint32_t GPS_SCAN_TICKS = 120;  // 1.2 seconds per baud
+static constexpr uint32_t GPS_NMEA_CONFIRM_TICKS = 200;
+static constexpr uint32_t GPS_LOST_TICKS = 500;
+static uint32_t gpsScanTick;
+static uint32_t gpsLastFrameTick;
+static uint32_t gpsFirstNmeaTick;
+static bool gpsSawNmea;
+static uint8_t gpsNextBaud;
 
-  auto setBaudrate = gpsSerialDrv->setBaudrate;
-  if (setBaudrate == nullptr) return;
-  setBaudrate(gpsSerialCtx, baudrates[++current_rate % baudrates_count]);
+static void gpsBeginScan(uint32_t now)
+{
+  gpsProtocol = GPS_PROTOCOL_AUTO;
+  gpsScanTick = now;
+  gpsSawNmea = false;
+  hasNavSat = false;
+  gpsUbxReset();
 }
 
-static void autodetectProtocol(uint8_t c)
+static void gpsChangeBaudrate(uint32_t now)
 {
-  static tmr10ms_t time;
-  static uint8_t state = 0;
-  static tmr10ms_t firstPacketNMEA = 0;
-
-  switch (state)  {
-    case 0: // Init
-      time = get_tmr10ms();
-      state = 1;
-    case 1: // Wait for a valid packet
-      if (gpsNewFrameNMEA(c)) {
-        if (!firstPacketNMEA) {
-          firstPacketNMEA = time;
-        } else if (time - firstPacketNMEA > 200) {
-          // continuous stream of NMEA packets for 2 seconds, but no UBX packets
-          gpsProtocol = GPS_PROTOCOL_NMEA;
-        }
-        state = 0;
-        return;
-      }
-
-      if (gpsNewFrameUBX(c, true)) {
-        gpsProtocol = GPS_PROTOCOL_UBX;
-        state = 0;
-        return;
-      }
-
-      uint32_t new_time = get_tmr10ms();
-      if (new_time - time > 50) {
-        // No message received
-        firstPacketNMEA = 0;
-        changeBaudrate();
-        time = new_time;
-      }
+  static constexpr uint32_t rates[] = {9600, 115200, 57600, 19200, 38400};
+  const auto setBaudrate = gpsSerialDrv->setBaudrate;
+  if (setBaudrate) {
+    const auto getBaudrate = gpsSerialDrv->getBaudrate;
+    const uint32_t current = getBaudrate ? getBaudrate(gpsSerialCtx) : 0;
+    uint32_t candidate = rates[gpsNextBaud];
+    gpsNextBaud = (gpsNextBaud + 1) % (sizeof(rates) / sizeof(rates[0]));
+    // Some UART drivers report the actual, rounded hardware rate.
+    if (current >= candidate * 99 / 100 && current <= candidate * 101 / 100) {
+      candidate = rates[gpsNextBaud];
+      gpsNextBaud = (gpsNextBaud + 1) % (sizeof(rates) / sizeof(rates[0]));
+    }
+    setBaudrate(gpsSerialCtx, candidate);
+    if (gpsSerialDrv->clearRxBuffer) gpsSerialDrv->clearRxBuffer(gpsSerialCtx);
   }
+  gpsBeginScan(now);
 }
-
-static void detectDisconnected(bool has_frame)
-{
-  static tmr10ms_t time = 0;
-
-  if (has_frame) {
-    time = get_tmr10ms();
-  } else if (time > 0 && get_tmr10ms() - time > 500) {
-    gpsProtocol = GPS_PROTOCOL_AUTO;
-    hasNavSat = false;
-    time = get_tmr10ms();
-  }
-}
-
 
 void gpsNewData(uint8_t c)
 {
+  const auto now = get_tmr10ms();
   switch (gpsProtocol) {
+    case GPS_PROTOCOL_AUTO: {
+      // Feed both decoders during detection so a mixed stream can lock to UBX.
+      const bool nmea = gpsNewFrameNMEA(c);
+      if (gpsNewFrameUBX(c)) {
+        gpsProtocol = GPS_PROTOCOL_UBX;
+        gpsLastFrameTick = now;
+      } else if (nmea) {
+        if (!gpsSawNmea || now - gpsLastFrameTick >= GPS_SCAN_TICKS) {
+          gpsSawNmea = true;
+          gpsFirstNmeaTick = now;
+        }
+        gpsLastFrameTick = now;
+        if (now - gpsFirstNmeaTick >= GPS_NMEA_CONFIRM_TICKS)
+          gpsProtocol = GPS_PROTOCOL_NMEA;
+      }
+      break;
+    }
     case GPS_PROTOCOL_NMEA:
-      detectDisconnected(gpsNewFrameNMEA(c));
+      if (gpsNewFrameNMEA(c)) gpsLastFrameTick = now;
       break;
     case GPS_PROTOCOL_UBX:
-      detectDisconnected(gpsNewFrameUBX(c, false));
-      break;
-    case GPS_PROTOCOL_AUTO:
-      autodetectProtocol(c);
+      if (gpsNewFrameUBX(c)) gpsLastFrameTick = now;
       break;
   }
 }
-
 
 #if defined(DEBUG)
 uint8_t gpsTraceEnabled = false;
@@ -229,10 +218,12 @@ uint8_t gpsTraceEnabled = false;
 
 void gpsSetSerialDriver(void* ctx, const etx_serial_driver_t* drv, int protocol)
 {
-  gpsProtocol = protocol;
-  hasNavSat = false;
   gpsSerialCtx = ctx;
   gpsSerialDrv = drv;
+  gpsNextBaud = 0;
+  gpsBeginScan(get_tmr10ms());
+  gpsProtocol = protocol;
+  gpsLastFrameTick = gpsScanTick;
 }
 
 void gpsWakeup()
@@ -251,13 +242,21 @@ void gpsWakeup()
     }
 #endif
     gpsNewData(byte);
-    time = get_tmr10ms();
   }
 
-  if (get_tmr10ms() - time > 20) {
-    changeBaudrate();
-    time = get_tmr10ms();
+  const auto now = get_tmr10ms();
+  if (gpsProtocol == GPS_PROTOCOL_AUTO) {
+    if (now - gpsScanTick >= GPS_SCAN_TICKS &&
+        (!gpsSawNmea || now - gpsLastFrameTick >= GPS_SCAN_TICKS)) {
+      gpsChangeBaudrate(now);
+    }
+  } else if (now - gpsLastFrameTick >= GPS_LOST_TICKS) {
+    // Give the last known baud one full scan interval before switching.
+    gpsBeginScan(now);
   }
+
+  if (gpsProtocol != GPS_PROTOCOL_NMEA)
+    gpsUbxWakeup(gpsProtocol == GPS_PROTOCOL_AUTO);
 }
 
 void gpsSendFrame(const char * frame)

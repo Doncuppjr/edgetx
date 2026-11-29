@@ -17,7 +17,9 @@
 
 #include <inttypes.h>
 
-bool gpsNewFrameUBX(uint8_t c, bool detect);
+bool gpsNewFrameUBX(uint8_t c);
+void gpsUbxReset();
+void gpsUbxWakeup(bool detecting);
 
 // Optional u-blox configuration. Changes affect receiver RAM only.
 // Return false if the UBX protocol/serial driver is not active.
