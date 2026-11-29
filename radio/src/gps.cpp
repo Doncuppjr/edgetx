@@ -238,7 +238,6 @@ void gpsWakeup()
   auto _getByte = gpsSerialDrv->getByte;
   if (!_getByte) return;
 
-  static tmr10ms_t time = get_tmr10ms();
   uint8_t byte;
   while (_getByte(gpsSerialCtx, &byte) > 0) {
 #if defined(DEBUG)

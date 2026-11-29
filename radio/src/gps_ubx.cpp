@@ -218,12 +218,18 @@ static uint8_t configStep;
 static bool probeSent;
 static tmr10ms_t lastProbe;
 static tmr10ms_t lastSatPoll;
+#if defined(PCBTX15)
+static bool throttleGsv;
+#endif
 
 void gpsUbxReset()
 {
   ubxParserState = 0;
   configStep = 0;
   probeSent = false;
+#if defined(PCBTX15)
+  throttleGsv = false;
+#endif
 }
 
 void gpsUbxWakeup(bool detecting)
@@ -241,6 +247,15 @@ void gpsUbxWakeup(bool detecting)
   }
   if (detecting) return;
 
+#if defined(PCBTX15)
+  if (throttleGsv) {
+    // On this M10, GSV groups every navigation epoch nearly fill the UART.
+    // Reduce GSV to every fifth epoch in receiver RAM to leave room for NAV-SAT.
+    if (gpsUbxSetU1(0x209100c5, 5)) throttleGsv = false; // CFG-MSGOUT-NMEA_ID_GSV_UART1
+    return;
+  }
+#endif
+
   switch (configStep) {
     case 0:
     case 1: {
@@ -253,7 +268,8 @@ void gpsUbxWakeup(bool detecting)
       ++configStep;
       break;
     default:
-      if (now - lastSatPoll < 300) return;
+      // Retry missed responses more quickly, then resume normal polling.
+      if (now - lastSatPoll < (gpsRfFresh() ? 300u : 100u)) return;
       break;
   }
   gpsSendMessage(0x0135, 0, nullptr);  // UBX-NAV-SAT, read-only
@@ -412,6 +428,9 @@ bool gpsNewFrameUBX(uint8_t c)
           for (int i = 0; i < monVerLen && i < 30; i++)
             gpsData.ubxVersion[i] = monVer[i];
           gpsData.ubxVersion[monVerLen < 30 ? monVerLen : 30] = 0;
+#if defined(PCBTX15)
+          throttleGsv = strncmp(gpsData.ubxVersion, "ROM SPG 5.10", 12) == 0;
+#endif
         } else if ((msg_type == 0x0500 || msg_type == 0x0501) && msg_len == 2) {
           gpsData.ubxAckType = msg_type == 0x0501 ? 1 : 0;
           gpsData.ubxAckClass = buf[0];

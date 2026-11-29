@@ -19,7 +19,12 @@ binding. Copy [TX15 GPS.lua](TX15%20GPS.lua) to the radio SD card at
   one-sample-per-second navigation CSV in /LOGS.
 
 The receiver can report satellites before it has a position fix. The radio
-polls NAV-SAT about every three seconds and marks it stale after five seconds.
+polls NAV-SAT about every three seconds while reports are fresh and
+about once per second when they are missing or stale. Reports are marked
+stale after five seconds. On the TX15 with a u-blox M10 SPG 5.10 receiver,
+EdgeTX sets the NMEA GSV output to every fifth navigation epoch in receiver
+RAM. This leaves UART capacity for NAV-SAT responses while keeping the
+receiver's navigation update rate.
 It keeps up to 64 records from the latest valid frame. Satellite totals and
 maximum C/N₀ cover the full frame even when the list is truncated.
 
