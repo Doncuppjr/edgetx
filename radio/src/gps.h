@@ -39,7 +39,6 @@ struct gpsdata_t
   uint32_t lastHdopTick;
   uint32_t lastGgaTick;
   uint32_t lastGsvTick;
-  uint32_t lastNavSatTick;
   uint32_t ubxPvtCount;
   uint32_t ubxSatCount;
   uint8_t ubxFixType;
@@ -70,6 +69,33 @@ bool gpsUbxQualityFresh();
 bool gpsHdopFresh();
 bool gpsNavigationFresh();
 bool gpsRfFresh();
+
+constexpr uint8_t GPS_NAV_SAT_CAPACITY = 64;
+constexpr uint32_t GPS_NAV_SAT_MAX_AGE = 500; // 10 ms ticks, with ~3 s polling
+
+struct GpsNavSatellite
+{
+  uint8_t gnssId;
+  uint8_t svId;
+  uint8_t cn0;
+  int8_t elevation;
+  int16_t azimuth;
+  int16_t residualDm;
+  uint32_t flags;
+};
+
+struct GpsNavSatSnapshot
+{
+  uint32_t tick;
+  uint32_t towMs;
+  uint8_t reported;
+  uint8_t used;
+  uint8_t maxCn0;
+  GpsNavSatellite satellites[GPS_NAV_SAT_CAPACITY];
+};
+
+void gpsPublishNavSat(const GpsNavSatSnapshot& snapshot);
+const GpsNavSatSnapshot* gpsGetNavSat();
 
 #if defined(DEBUG)
 extern uint8_t gpsTraceEnabled;

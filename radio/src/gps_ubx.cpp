@@ -171,9 +171,44 @@ bool gpsUbxSetConstellation(uint32_t key, bool enabled)
   }
 }
 
-// NAV-SAT is usually larger than the 100-byte navigation parser buffer.
-// Accumulate only the small diagnostics required while checksumming its stream.
-static uint8_t satCount = 0, satMaxCn0 = 0, satUsed = 0;
+// NAV-SAT can exceed the generic UBX buffer. Stage one record at a time
+// and publish the snapshot only after checking the complete frame.
+static GpsNavSatSnapshot navSat;
+static uint8_t navSatVersion;
+static uint8_t navSatRecord[12];
+static constexpr uint16_t NAV_SAT_HEADER_SIZE = 8;
+
+static void readNavSatByte(uint16_t position, uint8_t byte)
+{
+  if (position < 4) {
+    navSat.towMs |= uint32_t(byte) << (8 * position);
+  } else if (position == 4) {
+    navSatVersion = byte;
+  } else if (position == 5) {
+    navSat.reported = byte;
+  } else if (position >= NAV_SAT_HEADER_SIZE) {
+    const auto offset = position - NAV_SAT_HEADER_SIZE;
+    const auto index = offset / sizeof(navSatRecord);
+    const auto field = offset % sizeof(navSatRecord);
+    if (index >= navSat.reported) return;
+    navSatRecord[field] = byte;
+    if (field != sizeof(navSatRecord) - 1) return;
+
+    const auto* record = navSatRecord;
+    const uint32_t flags = uint32_t(record[8]) | (uint32_t(record[9]) << 8) |
+                           (uint32_t(record[10]) << 16) | (uint32_t(record[11]) << 24);
+    if (record[2] > navSat.maxCn0) navSat.maxCn0 = record[2];
+    if (flags & (1u << 3)) navSat.used++;
+    if (index < GPS_NAV_SAT_CAPACITY) {
+      navSat.satellites[index] = {
+        record[0], record[1], record[2], int8_t(record[3]),
+        int16_t(record[4] | (record[5] << 8)),
+        int16_t(record[6] | (record[7] << 8)), flags,
+      };
+    }
+  }
+}
+
 static uint8_t monVerLen = 0;
 static char monVer[31];
 
@@ -259,8 +294,6 @@ bool gpsNewFrameUBX(uint8_t c, bool detect)
   static uint16_t msg_pos;
   static uint8_t buf[BUFFER_SIZE];
   static bool streamSat = false, streamVersion = false;
-  static uint8_t navSatTotal = 0;
-  static uint32_t satFlags = 0;
   static uint8_t ck_a;
   static uint8_t ck_b;
 
@@ -298,10 +331,13 @@ bool gpsNewFrameUBX(uint8_t c, bool detect)
       ck_b += (ck_a += c);
       msg_len |= c << 8;
       msg_pos = 0;
-      streamSat = msg_type == 0x0135 && msg_len >= 8 && msg_len <= 2048;
+      streamSat = msg_type == 0x0135 && msg_len >= NAV_SAT_HEADER_SIZE &&
+                  msg_len <= NAV_SAT_HEADER_SIZE + 255 * sizeof(navSatRecord);
       streamVersion = msg_type == 0x0a04 && msg_len >= 30 && msg_len <= 1024;
       if (streamSat) {
-        satCount = satMaxCn0 = satUsed = navSatTotal = 0;
+        navSat.towMs = 0;
+        navSat.reported = navSat.used = navSat.maxCn0 = 0;
+        navSatVersion = 0;
       }
       if (streamVersion) {
         monVerLen = 0;
@@ -321,19 +357,7 @@ bool gpsNewFrameUBX(uint8_t c, bool detect)
     case 6:  // Get payload
       ck_b += (ck_a += c);
       if (streamSat) {
-        if (msg_pos == 5) navSatTotal = c;
-        if (msg_pos >= 8 && (msg_pos - 8) / 12 < navSatTotal) {
-          uint32_t field = (msg_pos - 8) % 12;
-          if (field == 2) {
-            if (c > satMaxCn0) satMaxCn0 = c;
-            if (c > 0) satCount++;
-          }
-          if (field >= 8 && field <= 11) {
-            if (field == 8) satFlags = 0;
-            satFlags |= uint32_t(c) << (8 * (field - 8));
-            if (field == 11 && (satFlags & (1u << 3))) satUsed++;
-          }
-        }
+        readNavSatByte(msg_pos, c);
       } else if (streamVersion && msg_pos < 30) {
         monVer[msg_pos] = c;
         monVerLen = msg_pos + 1;
@@ -355,12 +379,15 @@ bool gpsNewFrameUBX(uint8_t c, bool detect)
       break;
     case 8:  // Get checksum 2, end of frame
       if (c == ck_b) {
-        if (streamSat) {
-          gpsData.lastNavSatTick = get_tmr10ms();
-          gpsData.ubxSatCount++;
-          gpsData.ubxSatsVisible = navSatTotal;
-          gpsData.ubxMaxCn0 = satMaxCn0;
-          gpsData.ubxSatsUsed = satUsed;
+        if (msg_type == 0x0135) {
+          if (!streamSat || navSatVersion != 1 ||
+              msg_len != NAV_SAT_HEADER_SIZE + navSat.reported * sizeof(navSatRecord)) {
+            gpsData.errorCount++;
+            state = 0;
+            break;
+          }
+          navSat.tick = get_tmr10ms();
+          gpsPublishNavSat(navSat);
         } else if (streamVersion) {
           for (int i = 0; i < monVerLen && i < 30; i++)
             gpsData.ubxVersion[i] = monVer[i];
@@ -397,7 +424,7 @@ bool gpsNewFrameUBX(uint8_t c, bool detect)
       }
       break;
     case 11:  // Get checksum 2 of discarded message
-      if (c == ck_b) {
+      if (c == ck_b && msg_type != 0x0135) {
         // We have a valid UBX message
         gpsData.packetCount++;
         result = true;

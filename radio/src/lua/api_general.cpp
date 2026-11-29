@@ -1484,6 +1484,74 @@ static int luaGetTxGPS(lua_State * L)
 
 
 /*luadoc
+@function getTxGPSSatellites([sequence])
+
+Return the last validated UBX NAV-SAT snapshot from the internal GPS.
+
+@param sequence (number) optional sequence from the previous call. The
+  satellites array is omitted if the snapshot is unchanged.
+
+@retval table or nil (no NAV-SAT snapshot or unsupported radio). The table
+  contains sequence, ageMs, fresh, towMs (GPS time of week in ms), reported,
+  count (retained records), truncated, used, and maxCn0. The satellites array
+  is available only for a fresh snapshot and contains gnssId, svId, cn0
+  (dB-Hz), elevation and azimuth (degrees, omitted for invalid geometry),
+  residualDm (pseudorange residual in decimeters), used, quality, health,
+  and orbitSource. IDs and status codes follow the u-blox NAV-SAT protocol.
+*/
+static int luaGetTxGPSSatellites(lua_State* L)
+{
+#if defined(INTERNAL_GPS)
+  const auto* sat = gpsGetNavSat();
+  if (sat) {
+    const auto previous = luaL_optinteger(L, 1, -1);
+    const uint32_t age = get_tmr10ms() - sat->tick;
+    const bool fresh = age <= GPS_NAV_SAT_MAX_AGE;
+    const auto sequence = gpsData.ubxSatCount;
+    const auto count = std::min(sat->reported, GPS_NAV_SAT_CAPACITY);
+
+    lua_createtable(L, 0, 10);
+    lua_pushtableinteger(L, "sequence", sequence);
+    lua_pushtablenumber(L, "ageMs", 10.0 * age);
+    lua_pushtableboolean(L, "fresh", fresh);
+    lua_pushtableinteger(L, "towMs", sat->towMs);
+    lua_pushtableinteger(L, "reported", sat->reported);
+    lua_pushtableinteger(L, "count", count);
+    lua_pushtableboolean(L, "truncated", sat->reported > count);
+    lua_pushtableinteger(L, "used", sat->used);
+    lua_pushtableinteger(L, "maxCn0", sat->maxCn0);
+
+    if (fresh && previous != lua_Integer(sequence)) {
+      lua_createtable(L, count, 0);
+      for (uint8_t i = 0; i < count; ++i) {
+        const auto& sv = sat->satellites[i];
+        lua_createtable(L, 0, 10);
+        lua_pushtableinteger(L, "gnssId", sv.gnssId);
+        lua_pushtableinteger(L, "svId", sv.svId);
+        lua_pushtableinteger(L, "cn0", sv.cn0);
+        if (sv.elevation >= -90 && sv.elevation <= 90 &&
+            sv.azimuth >= 0 && sv.azimuth <= 360) {
+          lua_pushtableinteger(L, "elevation", sv.elevation);
+          lua_pushtableinteger(L, "azimuth", sv.azimuth);
+        }
+        lua_pushtableinteger(L, "residualDm", sv.residualDm);
+        lua_pushtableboolean(L, "used", sv.flags & (1u << 3));
+        lua_pushtableinteger(L, "quality", sv.flags & 7u);
+        lua_pushtableinteger(L, "health", (sv.flags >> 4) & 3u);
+        lua_pushtableinteger(L, "orbitSource", (sv.flags >> 8) & 7u);
+        lua_rawseti(L, -2, i + 1);
+      }
+      lua_setfield(L, -2, "satellites");
+    }
+    return 1;
+  }
+#endif
+  lua_pushnil(L);
+  return 1;
+}
+
+
+/*luadoc
 @function getFlightMode(mode)
 
 Return flight mode data.
@@ -3190,6 +3258,7 @@ LROT_BEGIN(etxlib, NULL, 0)
   LROT_FUNCENTRY( getTrainerStatus, luaGetTrainerStatus )
   LROT_FUNCENTRY( getRAS, luaGetRAS )
   LROT_FUNCENTRY( getTxGPS, luaGetTxGPS )
+  LROT_FUNCENTRY( getTxGPSSatellites, luaGetTxGPSSatellites )
   LROT_FUNCENTRY( getFieldInfo, luaGetFieldInfo )
   LROT_FUNCENTRY( getSourceInfo, luaGetFieldInfo )
   LROT_FUNCENTRY( getFlightMode, luaGetFlightMode )

@@ -44,6 +44,10 @@
 #include <ctype.h>
 
 gpsdata_t gpsData;
+// GPS parsing and Lua both run in the main task. Keep the last complete
+// snapshot separate from the frame being received.
+static GpsNavSatSnapshot lastNavSat;
+static bool hasNavSat = false;
 static int gpsProtocol = -1;
 uint8_t gpsGetProtocol() { return gpsProtocol < 0 ? 0 : gpsProtocol; }
 
@@ -72,9 +76,25 @@ bool gpsNavigationFresh()
     (gpsProtocol == GPS_PROTOCOL_NMEA && gpsRecent(gpsData.lastGgaTick)));
 }
 
+void gpsPublishNavSat(const GpsNavSatSnapshot& snapshot)
+{
+  lastNavSat = snapshot;
+  hasNavSat = true;
+  gpsData.ubxSatCount++;
+  gpsData.ubxSatsVisible = snapshot.reported;
+  gpsData.ubxMaxCn0 = snapshot.maxCn0;
+  gpsData.ubxSatsUsed = snapshot.used;
+}
+
+const GpsNavSatSnapshot* gpsGetNavSat()
+{
+  return gpsProtocol == GPS_PROTOCOL_UBX && hasNavSat ? &lastNavSat : nullptr;
+}
+
 bool gpsRfFresh()
 {
-  return (gpsProtocol == GPS_PROTOCOL_UBX && gpsRecent(gpsData.lastNavSatTick)) ||
+  const auto* sat = gpsGetNavSat();
+  return (sat && uint32_t(get_tmr10ms() - sat->tick) <= GPS_NAV_SAT_MAX_AGE) ||
          (gpsProtocol == GPS_PROTOCOL_NMEA && gpsRecent(gpsData.lastGsvTick));
 }
 
@@ -181,6 +201,7 @@ static void detectDisconnected(bool has_frame)
     time = get_tmr10ms();
   } else if (time > 0 && get_tmr10ms() - time > 500) {
     gpsProtocol = GPS_PROTOCOL_AUTO;
+    hasNavSat = false;
     time = get_tmr10ms();
   }
 }
@@ -209,6 +230,7 @@ uint8_t gpsTraceEnabled = false;
 void gpsSetSerialDriver(void* ctx, const etx_serial_driver_t* drv, int protocol)
 {
   gpsProtocol = protocol;
+  hasNavSat = false;
   gpsSerialCtx = ctx;
   gpsSerialDrv = drv;
 }
