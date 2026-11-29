@@ -204,7 +204,12 @@ void gpsNewData(uint8_t c)
       break;
     }
     case GPS_PROTOCOL_NMEA:
-      if (gpsNewFrameNMEA(c)) gpsLastFrameTick = now;
+      if (gpsNewFrameUBX(c)) {
+        gpsProtocol = GPS_PROTOCOL_UBX;
+        gpsLastFrameTick = now;
+      } else if (gpsNewFrameNMEA(c)) {
+        gpsLastFrameTick = now;
+      }
       break;
     case GPS_PROTOCOL_UBX:
       if (gpsNewFrameUBX(c)) gpsLastFrameTick = now;
@@ -235,7 +240,7 @@ void gpsWakeup()
 
   static tmr10ms_t time = get_tmr10ms();
   uint8_t byte;
-  while (_getByte(gpsSerialCtx, &byte)) {
+  while (_getByte(gpsSerialCtx, &byte) > 0) {
 #if defined(DEBUG)
     if (gpsTraceEnabled) {
       dbgSerialPutc(byte);
@@ -255,8 +260,7 @@ void gpsWakeup()
     gpsBeginScan(now);
   }
 
-  if (gpsProtocol != GPS_PROTOCOL_NMEA)
-    gpsUbxWakeup(gpsProtocol == GPS_PROTOCOL_AUTO);
+  gpsUbxWakeup(gpsProtocol != GPS_PROTOCOL_UBX);
 }
 
 void gpsSendFrame(const char * frame)

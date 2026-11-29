@@ -177,6 +177,7 @@ static GpsNavSatSnapshot navSat;
 static uint8_t navSatVersion;
 static uint8_t navSatRecord[12];
 static constexpr uint16_t NAV_SAT_HEADER_SIZE = 8;
+static constexpr uint16_t MAX_UBX_PAYLOAD = NAV_SAT_HEADER_SIZE + 255 * sizeof(navSatRecord);
 
 static void readNavSatByte(uint16_t position, uint8_t byte)
 {
@@ -215,6 +216,7 @@ static char monVer[31];
 static uint8_t ubxParserState;
 static uint8_t configStep;
 static bool probeSent;
+static tmr10ms_t lastProbe;
 static tmr10ms_t lastSatPoll;
 
 void gpsUbxReset()
@@ -229,9 +231,12 @@ void gpsUbxWakeup(bool detecting)
   bool (*txCompleted)(void*) = gpsSerialDrv->txCompleted;
   if (txCompleted && !txCompleted(gpsSerialCtx)) return;
 
-  if (!probeSent) {
+  const auto now = get_tmr10ms();
+  if (!probeSent || (detecting && now - lastProbe >= 300)) {
+    // Retry at the current baud if a NMEA stream has already established a lock.
     gpsSendMessage(0x0a04, 0, nullptr);  // UBX-MON-VER, read-only baud probe
     probeSent = true;
+    lastProbe = now;
     return;
   }
   if (detecting) return;
@@ -248,11 +253,11 @@ void gpsUbxWakeup(bool detecting)
       ++configStep;
       break;
     default:
-      if (get_tmr10ms() - lastSatPoll < 300) return;
+      if (now - lastSatPoll < 300) return;
       break;
   }
   gpsSendMessage(0x0135, 0, nullptr);  // UBX-NAV-SAT, read-only
-  lastSatPoll = get_tmr10ms();
+  lastSatPoll = now;
 }
 
 static void gpsProcessMessage(uint16_t msg_type, uint16_t msg_len,
@@ -319,7 +324,7 @@ bool gpsNewFrameUBX(uint8_t c)
       if (c == 0x62) {
         state = 2;
       } else {
-        state = 0;
+        state = (c == 0xb5) ? 1 : 0;
       }
       break;
     case 2:  // Get message class
@@ -340,9 +345,14 @@ bool gpsNewFrameUBX(uint8_t c)
     case 5:  // Get length 2
       ck_b += (ck_a += c);
       msg_len |= c << 8;
+      // A corrupted length must not consume seconds of the stream before resync.
+      if (msg_len > MAX_UBX_PAYLOAD) {
+        gpsData.errorCount++;
+        state = 0;
+        break;
+      }
       msg_pos = 0;
-      streamSat = msg_type == 0x0135 && msg_len >= NAV_SAT_HEADER_SIZE &&
-                  msg_len <= NAV_SAT_HEADER_SIZE + 255 * sizeof(navSatRecord);
+      streamSat = msg_type == 0x0135 && msg_len >= NAV_SAT_HEADER_SIZE;
       streamVersion = msg_type == 0x0a04 && msg_len >= 30 && msg_len <= 1024;
       if (streamSat) {
         navSat.towMs = 0;
