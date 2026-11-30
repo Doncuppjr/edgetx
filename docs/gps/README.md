@@ -19,8 +19,11 @@ binding. Copy [TX15 GPS.lua](TX15%20GPS.lua) to the radio SD card at
   GLONASS, QZSS, SBAS, the navigation rate, and UART baud. Turn the dial to
   select a row, press **ENTER** to edit, turn to choose, then press
   **ENTER** again to apply. **EXIT** cancels an edit. The measured position
-  rate is shown separately from the configured rate. Requests are written
-  to receiver RAM, and a failed 230400 switch tries to recover at 115200.
+  rate is shown separately from the configured rate. Confirmed changes are
+  saved on the TX15 SD card under /RADIO and restored when UBX GPS connects
+  after boot. Receiver writes use RAM. The saved baud is tried with the
+  verified handshake. If 230400 fails, EdgeTX tries 115200 while retaining
+  the saved preference. The Settings page shows the restore result.
 - **PAGE up/down** changes views. On the three diagnostic views, **ENTER** starts or stops the existing
   one-sample-per-second navigation CSV in /LOGS.
 

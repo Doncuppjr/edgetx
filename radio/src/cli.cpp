@@ -1806,6 +1806,7 @@ int cliGps(const char ** argv)
 #if defined(PCBTX15)
     cliSerialPrint("GPS baud change=%s receiver=%lu", gpsBaudStatus(),
                    (unsigned long)gpsData.ubxUartBaud);
+    cliSerialPrint("GPS profile=%s", gpsUbxProfileStatus());
 #endif
   }
 #if defined(PCBTX15)

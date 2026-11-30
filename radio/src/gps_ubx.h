@@ -32,12 +32,15 @@ struct GpsUbxSettings {
   bool fresh;
   bool pending;
   const char* status;
+  const char* profileStatus;
+  uint32_t savedBaud;
   const char* requested;
   uint32_t requestedValue;
 };
 
 extern const char* const gpsUbxConstellationNames[6];
 GpsUbxSettings gpsUbxGetSettings();
+const char* gpsUbxProfileStatus();
 bool gpsUbxRequestSetting(const char* setting, uint32_t value);
 #endif
 void gpsUbxWakeup(bool detecting);

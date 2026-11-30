@@ -332,7 +332,9 @@ local function drawSettings()
   local observed = d.observedIntervalMs and d.observedIntervalMs > 0 and
                    string.format("%.1f Hz", 1000 / d.observedIntervalMs) or "-"
   lcd.drawText(12, 246, "Measured  " .. observed .. "    Radio UART  " .. (d.hostBaud or "-"), SMLSIZE)
-  lcd.drawText(12, 263, "Receiver RAM  |  Baud fallback 115200", SMLSIZE)
+  local profile = d.profileStatus or "Receiver RAM"
+  local baud = d.savedBaud and ("   Saved baud " .. d.savedBaud) or ""
+  lcd.drawText(12, 263, profile .. baud, SMLSIZE)
 end
 
 local function run(event)

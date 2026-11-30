@@ -1572,6 +1572,8 @@ static int luaGetTxGPSConfig(lua_State* L)
   lua_pushtableboolean(L, "fresh", config.fresh);
   lua_pushtableboolean(L, "pending", config.pending);
   lua_pushtablestring(L, "status", config.status);
+  lua_pushtablestring(L, "profileStatus", config.profileStatus);
+  if (config.savedBaud) lua_pushtableinteger(L, "savedBaud", config.savedBaud);
   if (config.requested) {
     lua_pushtablestring(L, "requested", config.requested);
     lua_pushtableinteger(L, "requestedValue", config.requestedValue);

@@ -37,6 +37,10 @@
 #include "gps.h"
 #include "gps_ubx.h"
 #include "edgetx.h"
+#if defined(PCBTX15)
+#include "crc.h"
+#include <stddef.h>
+#endif
 
 extern const etx_serial_driver_t* gpsSerialDrv;
 extern void* gpsSerialCtx;
@@ -242,13 +246,195 @@ struct SettingsState {
 };
 static SettingsState settings;
 
+constexpr uint32_t GPS_PROFILE_MAGIC = 0x31535047; // GPS1
+struct GpsProfile {
+  uint32_t magic;
+  uint32_t generation;
+  uint32_t baud;
+  uint16_t measurementMs;
+  uint16_t navRatio;
+  uint8_t constellations;
+  uint8_t reserved;
+  uint16_t checksum;
+};
+static_assert(sizeof(GpsProfile) == 20 && offsetof(GpsProfile, checksum) == 18,
+              "Unexpected GPS profile format");
+static constexpr const char* gpsProfileFiles[] = {
+  RADIO_PATH "/gps0.cfg", RADIO_PATH "/gps1.cfg",
+};
+
+// Alternate SD files so that an interrupted save leaves the last profile valid.
+enum class ProfileStage : uint8_t { Unloaded, Reading, Applying, Baud, Done };
+static GpsProfile gpsProfile{};
+static ProfileStage gpsProfileStage = ProfileStage::Unloaded;
+static uint32_t gpsProfileTick;
+static int gpsProfileSlot = -1;
+static bool gpsProfileNavVerified;
+static const char* gpsProfileStatus = "Waiting for SD card";
+
+static uint16_t gpsProfileChecksum(const GpsProfile& profile)
+{
+  return crc16(CRC_1021, reinterpret_cast<const uint8_t*>(&profile),
+               offsetof(GpsProfile, checksum));
+}
+
+static bool gpsReadProfile(int slot, GpsProfile& profile)
+{
+  FIL file;
+  if (f_open(&file, gpsProfileFiles[slot], FA_READ) != FR_OK) return false;
+  UINT count;
+  const bool full = f_size(&file) == sizeof(profile) &&
+                    f_read(&file, &profile, sizeof(profile), &count) == FR_OK &&
+                    count == sizeof(profile);
+  f_close(&file);
+  return full && profile.magic == GPS_PROFILE_MAGIC &&
+         profile.checksum == gpsProfileChecksum(profile) &&
+         (profile.baud == 0 || profile.baud == 115200 || profile.baud == 230400) &&
+         profile.measurementMs >= 25 && profile.navRatio >= 1 && profile.navRatio <= 127 &&
+         profile.constellations < (1u << NUM_CONSTELLATIONS) && profile.reserved == 0;
+}
+
+static bool gpsProfileRestoring()
+{
+  return gpsProfileStage == ProfileStage::Reading ||
+         gpsProfileStage == ProfileStage::Applying ||
+         gpsProfileStage == ProfileStage::Baud;
+}
+
+static bool gpsSaveAppliedSetting(uint32_t now)
+{
+  auto& active = settings.snapshot;
+  if (!sdMounted() || !settings.receivedCount ||
+      now - settings.receivedTick > SETTINGS_EXPIRY_TICKS) return false;
+
+  GpsProfile next = gpsProfile;
+  if (gpsProfileSlot < 0) {
+    const uint32_t baud = active.baud == 115200 || active.baud == 230400 ? active.baud : 0;
+    next = {GPS_PROFILE_MAGIC, 0, baud, active.measurementMs, active.navRatio,
+            active.constellations, 0, 0};
+  }
+  if (settings.stage == SettingsStage::Baud) {
+    next.baud = active.requestedValue;
+  } else if (settings.constellation < NUM_CONSTELLATIONS) {
+    const uint8_t bit = 1u << settings.constellation;
+    next.constellations = (next.constellations & ~bit) | (active.constellations & bit);
+  } else {
+    next.measurementMs = active.measurementMs;
+    next.navRatio = active.navRatio;
+  }
+  if (gpsProfileSlot >= 0 && next.baud == gpsProfile.baud &&
+      next.measurementMs == gpsProfile.measurementMs && next.navRatio == gpsProfile.navRatio &&
+      next.constellations == gpsProfile.constellations) return true;
+
+  ++next.generation;
+  next.checksum = gpsProfileChecksum(next);
+  const int slot = gpsProfileSlot == 0 ? 1 : 0;
+  FIL file;
+  if (f_open(&file, gpsProfileFiles[slot], FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
+    return false;
+  UINT count;
+  const bool written = f_write(&file, &next, sizeof(next), &count) == FR_OK &&
+                       count == sizeof(next) && f_sync(&file) == FR_OK;
+  if (f_close(&file) != FR_OK || !written) return false;
+  gpsProfile = next;
+  gpsProfileSlot = slot;
+  gpsProfileStatus = "Profile saved on SD";
+  return true;
+}
+
+static void gpsWriteProfileNavigation()
+{
+  uint8_t payload[4 + 5 * NUM_CONSTELLATIONS + 12] = {0, 1}; // RAM only
+  size_t offset = 4;
+  const auto append = [&](uint32_t value, unsigned size) {
+    for (unsigned i = 0; i < size; ++i)
+      payload[offset++] = uint8_t(value >> (i * 8));
+  };
+  for (size_t i = 0; i < NUM_CONSTELLATIONS; ++i) {
+    append(gpsUbxConstellationKeys[i], 4);
+    append((gpsProfile.constellations >> i) & 1u, 1);
+  }
+  append(RATE_MEAS_KEY, 4);
+  append(gpsProfile.measurementMs, 2);
+  append(RATE_NAV_KEY, 4);
+  append(gpsProfile.navRatio, 2);
+  gpsSendMessage(0x068a, sizeof(payload), payload);
+}
+
+// Runs only while the UBX link is active and the UART is ready to transmit.
+static bool gpsRestoreProfile(uint32_t now)
+{
+  if (gpsProfileStage == ProfileStage::Unloaded) {
+    if (!sdMounted()) return false;
+    for (int i = 0; i < 2; ++i) {
+      GpsProfile candidate{};
+      if (gpsReadProfile(i, candidate) &&
+          (gpsProfileSlot < 0 || int32_t(candidate.generation - gpsProfile.generation) > 0)) {
+        gpsProfile = candidate;
+        gpsProfileSlot = i;
+      }
+    }
+    gpsProfileStage = gpsProfileSlot >= 0 ? ProfileStage::Reading : ProfileStage::Done;
+    gpsProfileStatus = gpsProfileSlot >= 0 ? "Restoring saved profile" : "No saved GPS profile";
+    gpsProfileTick = now;
+    settings.polled = false;
+  }
+  if (gpsProfileStage == ProfileStage::Done) return false;
+
+  if (gpsProfileStage == ProfileStage::Baud) {
+    const auto* result = gpsBaudStatus();
+    if (strcmp(result, "pending") == 0) return false;
+    gpsProfileStatus = strcmp(result, "fallback verified") == 0 ? "Saved baud failed, using 115200" :
+                       strcmp(result, "verified") != 0 ? "Saved baud not verified" :
+                       gpsProfileNavVerified ? "Saved profile restored" : "Saved navigation settings unverified";
+    gpsProfileStage = ProfileStage::Done;
+    settings.receivedCount = 0;
+    settings.polled = false;
+    return false;
+  }
+
+  const auto& active = settings.snapshot;
+  const bool readback = settings.receivedCount && now - settings.receivedTick <= SETTINGS_EXPIRY_TICKS;
+  const bool matches = readback && active.constellations == gpsProfile.constellations &&
+                       active.measurementMs == gpsProfile.measurementMs &&
+                       active.navRatio == gpsProfile.navRatio;
+  const bool expired = now - gpsProfileTick >= SETTINGS_VERIFY_TICKS;
+  if (!matches && gpsProfileStage == ProfileStage::Reading && readback && !expired) {
+    gpsWriteProfileNavigation();
+    gpsProfileStage = ProfileStage::Applying;
+    gpsProfileTick = now;
+    settings.polled = false;
+    return true;
+  }
+  if (!matches && !expired) return false;
+
+  gpsProfileNavVerified = matches;
+  if (readback && gpsProfile.baud && active.baud != gpsProfile.baud &&
+      gpsRequestBaud(gpsProfile.baud)) {
+    gpsProfileStage = ProfileStage::Baud;
+    return true;
+  } else {
+    gpsProfileStatus = matches && (!gpsProfile.baud || active.baud == gpsProfile.baud)
+        ? "Saved profile restored" : "Saved profile not fully verified";
+    gpsProfileStage = ProfileStage::Done;
+  }
+  return false;
+}
+
+const char* gpsUbxProfileStatus()
+{
+  return gpsProfileStatus;
+}
+
 GpsUbxSettings gpsUbxGetSettings()
 {
   const auto now = get_tmr10ms();
   settings.interested = true;
   settings.interestTick = now;
   auto result = settings.snapshot;
-  result.pending = settings.stage != SettingsStage::Idle;
+  result.pending = settings.stage != SettingsStage::Idle || gpsProfileRestoring();
+  result.profileStatus = gpsProfileStatus;
+  result.savedBaud = gpsProfile.baud;
   result.fresh = gpsGetProtocol() == GPS_PROTOCOL_UBX && settings.receivedCount &&
                  now - settings.receivedTick <= SETTINGS_EXPIRY_TICKS &&
                  settings.stage != SettingsStage::Baud &&
@@ -263,7 +449,7 @@ GpsUbxSettings gpsUbxGetSettings()
 bool gpsUbxRequestSetting(const char* name, uint32_t value)
 {
   if (gpsGetProtocol() != GPS_PROTOCOL_UBX || settings.stage != SettingsStage::Idle ||
-      strcmp(gpsBaudStatus(), "pending") == 0)
+      gpsProfileRestoring() || strcmp(gpsBaudStatus(), "pending") == 0)
     return false;
 
   size_t constellation = 0;
@@ -358,13 +544,17 @@ static void gpsUbxReadSettings(const uint8_t* payload, uint16_t length)
 
 static void gpsUbxSettingsWakeup(uint32_t now)
 {
+  if (gpsRestoreProfile(now)) return;
   auto& display = settings.snapshot;
   if (settings.stage == SettingsStage::Baud) {
     const auto* result = gpsBaudStatus();
     if (strcmp(result, "pending") == 0) return;
-    display.status = strcmp(result, "verified") == 0 ? "Applied" :
-                     strcmp(result, "fallback verified") == 0 ? "Fallback to 115200 verified" :
-                     "Baud change unverified";
+    if (strcmp(result, "verified") == 0) {
+      display.status = gpsSaveAppliedSetting(now) ? "Applied and saved" : "Applied, SD save failed";
+    } else {
+      display.status = strcmp(result, "fallback verified") == 0
+          ? "Fallback to 115200 verified" : "Baud change unverified";
+    }
     settings.stage = SettingsStage::Idle;
     settings.receivedCount = 0;
     settings.polled = false;
@@ -401,12 +591,12 @@ static void gpsUbxSettingsWakeup(uint32_t now)
                 gpsData.ubxPvtIntervalMs == interval;
     }
     if (applied) {
-      display.status = "Applied";
+      display.status = gpsSaveAppliedSetting(now) ? "Applied and saved" : "Applied, SD save failed";
       settings.stage = SettingsStage::Idle;
     }
   }
 
-  const bool pending = settings.stage == SettingsStage::Verifying;
+  const bool pending = settings.stage == SettingsStage::Verifying || gpsProfileRestoring();
   if ((pending || (settings.interested && now - settings.interestTick < 500)) &&
       (!settings.polled || now - settings.pollTick >= (pending ? 50u : SETTINGS_REFRESH_TICKS))) {
     gpsUbxPollSettings();
