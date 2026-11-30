@@ -5,10 +5,14 @@ card and open **EdgeTX GPS** from **SYS → Tools**. If upgrading from the
 TX15 GPS tool, remove the old TX15 GPS.lua and TX15 GPS.luac files from
 /SCRIPTS/TOOLS.
 
-The tool targets EdgeTX color radios with a 480 × 320 display and an
-internal GPS. Overview and CSV logging use getTxGPS(). Satellites and
-Sky plot require the UBX NAV-SAT Lua binding. Settings uses the receiver
-configuration bindings, currently supplied by this TX15 firmware build.
+The color layout fits the radio's display, with a compact high-contrast
+layout on monochrome radios. Use PAGE and the dial, or tap tabs, swipe the
+lists, and tap a setting or a satellite on a touchscreen. Monochrome
+radios can turn the dial on Overview to show additional position details.
+
+Overview and CSV logging use getTxGPS() for the internal receiver.
+Satellites and Sky plot require the UBX NAV-SAT Lua binding. Settings uses
+the receiver configuration bindings, currently supplied by this TX15 firmware build.
 
 - **Overview** shows the navigation fix, position, HDOP, satellite totals
   and strongest reported signal.
@@ -19,8 +23,8 @@ configuration bindings, currently supplied by this TX15 firmware build.
 - **Sky plot** shows the estimated location of each satellite with valid
   geometry above the horizon. A filled dot means the satellite is used.
   Dot size represents C/N₀. The outer ring is the horizon and the center
-  is directly overhead. Labels use G for GPS, E for Galileo, C for BeiDou,
-  R for GLONASS, S for SBAS, J for QZSS, N for NavIC and I for IMES.
+  is directly overhead. On touchscreens, tap a marker to inspect that
+  satellite's signal and angles.
 - **Settings** shows the receiver's readback for GPS, Galileo, BeiDou,
   GLONASS, QZSS, SBAS, the navigation rate, and UART baud. Turn the dial to
   select a row, press **ENTER** to edit, turn to choose, then press
@@ -30,8 +34,9 @@ configuration bindings, currently supplied by this TX15 firmware build.
   after boot. Receiver writes use RAM. The saved baud is tried with the
   verified handshake. If 230400 fails, EdgeTX tries 115200 while retaining
   the saved preference. The Settings page shows the restore result.
-- **PAGE up/down** changes views. On the three diagnostic views, **ENTER** starts or stops the existing
-  one-sample-per-second navigation CSV in /LOGS, with filenames beginning EdgeTX-GPS-.
+- **CSV logging** starts or stops with the touchscreen Log CSV button, or
+  with **ENTER** on the three diagnostic views. It records one navigation
+  sample per second in /LOGS with filenames beginning EdgeTX-GPS-.
 
 The receiver can report satellites before it has a position fix. The radio
 polls NAV-SAT about every three seconds while reports are fresh and
