@@ -77,7 +77,7 @@ end
 
 local page, firstRow = 1, 1
 local rowsPerPage = 8
-local pageNames = {"Overview", "Satellites", "Sky plot"}
+local pageNames = {"Overview", "Satellites", "Sky plot", "Settings"}
 local systems = {
   [0] = {"GPS", "G"}, [1] = {"SBAS", "S"}, [2] = {"Galileo", "E"},
   [3] = {"BeiDou", "C"}, [4] = {"IMES", "I"}, [5] = {"QZSS", "J"},
@@ -239,14 +239,121 @@ local function drawSky()
   lcd.drawText(252, 222, "List shows exact dB-Hz and SV IDs", SMLSIZE)
 end
 
+local onOff = {0, 1}
+local settingsRows = {
+  {"gps", "GPS", onOff}, {"galileo", "Galileo", onOff},
+  {"beidou", "BeiDou", onOff}, {"glonass", "GLONASS", onOff},
+  {"qzss", "QZSS", onOff}, {"sbas", "SBAS", onOff},
+  {"rate", "Navigation rate", {1, 2, 5, 10}},
+  {"baud", "GPS UART baud", {115200, 230400}},
+}
+
+local settingsRow, settingsChoice = 1, 1
+local settingsData, settingsNotice, nextSettingsRead
+local editing = false
+
+local function readSettings(now)
+  if nextSettingsRead and now < nextSettingsRead and nextSettingsRead - now <= 25 then return end
+  nextSettingsRead = now + 25
+  settingsData = type(getTxGPSConfig) == "function" and getTxGPSConfig() or nil
+end
+
+local function appliedSetting(key)
+  if not settingsData or not settingsData.fresh then return nil end
+  if key == "baud" or key == "rate" then return settingsData[key] end
+  if not settingsData.constellations then return nil end
+  local enabled = settingsData.constellations[key]
+  if enabled == nil then return nil end
+  return enabled and 1 or 0
+end
+
+local function settingText(key, value)
+  if value == nil then return "-" end
+  if key == "rate" then return string.format("%g Hz", value) end
+  if key == "baud" then return string.format("%d", value) end
+  return value == 1 and "On" or "Off"
+end
+
+local function handleSettings(event)
+  local row = settingsRows[settingsRow]
+  local advance = event == EVT_VIRTUAL_NEXT or
+                  (EVT_VIRTUAL_NEXT_REPT and event == EVT_VIRTUAL_NEXT_REPT)
+  local reverse = event == EVT_VIRTUAL_PREV or
+                  (EVT_VIRTUAL_PREV_REPT and event == EVT_VIRTUAL_PREV_REPT)
+  if advance or reverse then
+    local step = advance and 1 or -1
+    if editing then
+      settingsChoice = (settingsChoice - 1 + step) % #row[3] + 1
+    else
+      settingsRow = (settingsRow - 1 + step) % #settingsRows + 1
+    end
+  elseif event == EVT_VIRTUAL_ENTER and settingsData and settingsData.connected and
+         not settingsData.pending and type(setTxGPSConfig) == "function" then
+    if editing then
+      if setTxGPSConfig(row[1], row[3][settingsChoice]) then
+        settingsNotice = nil
+        nextSettingsRead = nil
+      else
+        settingsNotice = "Request rejected by EdgeTX"
+      end
+      editing = false
+    elseif settingsData.fresh then
+      settingsChoice, settingsNotice = 1, nil
+      local current = appliedSetting(row[1])
+      for i, value in ipairs(row[3]) do
+        if value == current then settingsChoice = i end
+      end
+      editing = true
+    end
+  end
+end
+
+local function drawSettings()
+  local d = settingsData
+  if not d then
+    lcd.drawText(12, 57, "Firmware has no GPS settings API", 0)
+    return
+  end
+  local state = settingsNotice or (not d.connected and "Waiting for UBX GPS") or d.status
+  lcd.drawText(12, 54, state or "", SMLSIZE)
+  lcd.drawText(12, 76, "Setting", INVERS)
+  lcd.drawText(214, 76, "Receiver", INVERS)
+  lcd.drawText(339, 76, "Request", INVERS)
+  for i, row in ipairs(settingsRows) do
+    local key = row[1]
+    local y = 98 + (i - 1) * 18
+    local selected = i == settingsRow
+    local request = d.requested == key and d.requestedValue or nil
+    if editing and selected then request = row[3][settingsChoice] end
+    lcd.drawText(12, y, row[2], selected and SMLSIZE + INVERS or SMLSIZE)
+    lcd.drawText(214, y, settingText(key, appliedSetting(key)), SMLSIZE)
+    lcd.drawText(339, y, settingText(key, request), editing and selected and SMLSIZE + INVERS or SMLSIZE)
+  end
+  local observed = d.observedIntervalMs and d.observedIntervalMs > 0 and
+                   string.format("%.1f Hz", 1000 / d.observedIntervalMs) or "-"
+  lcd.drawText(12, 246, "Measured  " .. observed .. "    Radio UART  " .. (d.hostBaud or "-"), SMLSIZE)
+  lcd.drawText(12, 263, "Receiver RAM  |  Baud fallback 115200", SMLSIZE)
+end
+
 local function run(event)
-  if event == EVT_VIRTUAL_EXIT then return 1 end
+  if event == EVT_VIRTUAL_EXIT then
+    if page == 4 and editing then
+      editing = false
+      return 0
+    end
+    return 1
+  end
   local now = getTime()
   readSatellites(now)
   if event == EVT_VIRTUAL_NEXT_PAGE then
     page = page % #pageNames + 1
+    editing, nextSettingsRead = false, nil
   elseif event == EVT_VIRTUAL_PREV_PAGE then
     page = (page - 2) % #pageNames + 1
+    editing, nextSettingsRead = false, nil
+  elseif page == 4 then
+    readSettings(now)
+    handleSettings(event)
   elseif page == 2 and (event == EVT_VIRTUAL_NEXT or event == EVT_VIRTUAL_NEXT_REPT) then
     firstRow = math.min(firstRow + 1, math.max(1, #satellites - rowsPerPage + 1))
   elseif page == 2 and (event == EVT_VIRTUAL_PREV or event == EVT_VIRTUAL_PREV_REPT) then
@@ -255,19 +362,26 @@ local function run(event)
     if filename then filename = nil else startLog(now) end
   end
 
+  if page == 4 then readSettings(now) end
   local gps
   if page == 1 or (filename and now >= nextLog) then gps = readGps() end
   if filename and now >= nextLog then writeLog(now, gps) end
 
   lcd.clear()
   lcd.drawText(12, 8, "TX15 GPS", DBLSIZE)
-  lcd.drawText(258, 20, pageNames[page] .. "  " .. page .. "/3", INVERS)
+  lcd.drawText(258, 20, pageNames[page] .. "  " .. page .. "/" .. #pageNames, INVERS)
   if page == 1 then drawOverview(gps)
   elseif page == 2 then drawList()
-  else drawSky() end
-  lcd.drawText(12, 277, "PAGE  Change view", INVERS)
-  lcd.drawText(258, 277, filename and "ENTER  Stop CSV" or "ENTER  Start CSV", INVERS)
-  lcd.drawText(12, 298, logError or (filename and string.sub(filename, 7) or "CSV logging off"), SMLSIZE)
+  elseif page == 3 then drawSky()
+  else drawSettings() end
+  lcd.drawText(12, 283, "PAGE  Change view", INVERS)
+  if page == 4 then
+    lcd.drawText(214, 283, editing and "Dial  Change   ENTER  Apply" or "Dial  Select   ENTER  Edit", INVERS)
+    if editing then lcd.drawText(12, 305, "EXIT  Cancel", SMLSIZE) end
+  else
+    lcd.drawText(258, 283, filename and "ENTER  Stop CSV" or "ENTER  Start CSV", INVERS)
+    lcd.drawText(12, 305, logError or (filename and string.sub(filename, 7) or "CSV logging off"), SMLSIZE)
+  end
   return 0
 end
 

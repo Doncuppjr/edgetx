@@ -23,6 +23,22 @@ void gpsUbxReset();
 void gpsUbxResetParser();
 bool gpsUbxSetBaud(uint32_t baud);
 bool gpsUbxPollBaud();
+
+struct GpsUbxSettings {
+  uint32_t baud;
+  uint16_t measurementMs;
+  uint16_t navRatio;
+  uint8_t constellations;
+  bool fresh;
+  bool pending;
+  const char* status;
+  const char* requested;
+  uint32_t requestedValue;
+};
+
+extern const char* const gpsUbxConstellationNames[6];
+GpsUbxSettings gpsUbxGetSettings();
+bool gpsUbxRequestSetting(const char* setting, uint32_t value);
 #endif
 void gpsUbxWakeup(bool detecting);
 

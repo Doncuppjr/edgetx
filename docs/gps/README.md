@@ -15,7 +15,13 @@ binding. Copy [TX15 GPS.lua](TX15%20GPS.lua) to the radio SD card at
   Dot size represents C/N₀. The outer ring is the horizon and the center
   is directly overhead. Labels use G for GPS, E for Galileo, C for BeiDou,
   R for GLONASS, S for SBAS, J for QZSS, N for NavIC and I for IMES.
-- **PAGE up/down** changes views. **ENTER** starts or stops the existing
+- **Settings** shows the receiver's readback for GPS, Galileo, BeiDou,
+  GLONASS, QZSS, SBAS, the navigation rate, and UART baud. Turn the dial to
+  select a row, press **ENTER** to edit, turn to choose, then press
+  **ENTER** again to apply. **EXIT** cancels an edit. The measured position
+  rate is shown separately from the configured rate. Requests are written
+  to receiver RAM, and a failed 230400 switch tries to recover at 115200.
+- **PAGE up/down** changes views. On the three diagnostic views, **ENTER** starts or stops the existing
   one-sample-per-second navigation CSV in /LOGS.
 
 The receiver can report satellites before it has a position fix. The radio

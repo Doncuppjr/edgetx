@@ -35,6 +35,7 @@
 #include <ctype.h>
 
 #include "gps.h"
+#include "gps_ubx.h"
 #include "edgetx.h"
 
 extern const etx_serial_driver_t* gpsSerialDrv;
@@ -186,9 +187,10 @@ bool gpsUbxSetRate(uint8_t hz)
     return false;
   uint16_t interval = 1000 / hz;
   uint32_t key = 0x30210001;
-  uint8_t payload[10] = {0, 1, 0, 0, uint8_t(key), uint8_t(key >> 8),
+  uint8_t payload[16] = {0, 1, 0, 0, uint8_t(key), uint8_t(key >> 8),
                          uint8_t(key >> 16), uint8_t(key >> 24),
-                         uint8_t(interval), uint8_t(interval >> 8)};
+                         uint8_t(interval), uint8_t(interval >> 8),
+                         0x02, 0x00, 0x21, 0x30, 1, 0}; // CFG-RATE-NAV = 1
   gpsSendMessage(0x068a, sizeof(payload), payload);
   return true;
 }
@@ -207,6 +209,212 @@ bool gpsUbxSetConstellation(uint32_t key, bool enabled)
       return false;
   }
 }
+
+#if defined(PCBTX15)
+const char* const gpsUbxConstellationNames[6] = {
+  "gps", "sbas", "galileo", "beidou", "qzss", "glonass",
+};
+static constexpr uint32_t gpsUbxConstellationKeys[] = {
+  0x1031001f, 0x10310020, 0x10310021, 0x10310022, 0x10310024, 0x10310025,
+};
+static constexpr size_t NUM_CONSTELLATIONS = sizeof(gpsUbxConstellationKeys) /
+                                             sizeof(gpsUbxConstellationKeys[0]);
+static constexpr uint32_t RATE_MEAS_KEY = 0x30210001;
+static constexpr uint32_t RATE_NAV_KEY = 0x30210002;
+static constexpr uint32_t SETTINGS_REFRESH_TICKS = 300;
+static constexpr uint32_t SETTINGS_EXPIRY_TICKS = 800;
+static constexpr uint32_t SETTINGS_VERIFY_TICKS = 800;
+
+enum class SettingsStage : uint8_t { Idle, Queued, Verifying, Baud };
+struct SettingsState {
+  GpsUbxSettings snapshot{};
+  uint32_t receivedTick = 0;
+  uint32_t receivedCount = 0;
+  uint32_t interestTick = 0;
+  uint32_t pollTick = 0;
+  uint32_t requestTick = 0;
+  uint32_t requestCount = 0;
+  uint32_t requestPvtCount = 0;
+  size_t constellation = NUM_CONSTELLATIONS;
+  SettingsStage stage = SettingsStage::Idle;
+  bool interested = false;
+  bool polled = false;
+};
+static SettingsState settings;
+
+GpsUbxSettings gpsUbxGetSettings()
+{
+  const auto now = get_tmr10ms();
+  settings.interested = true;
+  settings.interestTick = now;
+  auto result = settings.snapshot;
+  result.pending = settings.stage != SettingsStage::Idle;
+  result.fresh = gpsGetProtocol() == GPS_PROTOCOL_UBX && settings.receivedCount &&
+                 now - settings.receivedTick <= SETTINGS_EXPIRY_TICKS &&
+                 settings.stage != SettingsStage::Baud &&
+                 strcmp(gpsBaudStatus(), "pending") != 0;
+  if (result.pending)
+    result.status = "Applying";
+  else if (!result.status)
+    result.status = result.fresh ? "Receiver readback" : "Reading receiver";
+  return result;
+}
+
+bool gpsUbxRequestSetting(const char* name, uint32_t value)
+{
+  if (gpsGetProtocol() != GPS_PROTOCOL_UBX || settings.stage != SettingsStage::Idle ||
+      strcmp(gpsBaudStatus(), "pending") == 0)
+    return false;
+
+  size_t constellation = 0;
+  while (constellation < NUM_CONSTELLATIONS &&
+         strcmp(name, gpsUbxConstellationNames[constellation]) != 0)
+    ++constellation;
+  const bool baud = strcmp(name, "baud") == 0;
+  const bool rate = strcmp(name, "rate") == 0;
+  if (baud) {
+    if (!gpsRequestBaud(value)) return false;
+  } else if (rate) {
+    if (value != 1 && value != 2 && value != 5 && value != 10) return false;
+  } else if (constellation == NUM_CONSTELLATIONS || value > 1) {
+    return false;
+  }
+
+  settings.snapshot.requested = baud ? "baud" :
+                                 rate ? "rate" : gpsUbxConstellationNames[constellation];
+  settings.snapshot.requestedValue = value;
+  settings.snapshot.status = nullptr;
+  settings.constellation = constellation;
+  settings.requestTick = get_tmr10ms();
+  settings.stage = baud ? SettingsStage::Baud : SettingsStage::Queued;
+  return true;
+}
+
+static void gpsUbxPollSettings()
+{
+  uint8_t payload[4 + 4 * (NUM_CONSTELLATIONS + 3)]{};
+  size_t offset = 4; // Version 0 and RAM layer (0) for VALGET.
+  const auto append = [&](uint32_t key) {
+    for (unsigned shift = 0; shift < 32; shift += 8)
+      payload[offset++] = uint8_t(key >> shift);
+  };
+  for (auto key : gpsUbxConstellationKeys) append(key);
+  append(RATE_MEAS_KEY);
+  append(RATE_NAV_KEY);
+  append(UART1_BAUD_KEY);
+  gpsSendMessage(0x068b, sizeof(payload), payload);
+}
+
+static void gpsUbxReadSettings(const uint8_t* payload, uint16_t length)
+{
+  if (length < 4 || payload[0] != 1 || payload[1] != 0) return;
+  uint16_t mask = 0;
+  uint8_t constellations = 0;
+  uint32_t baud = 0;
+  uint16_t measurementMs = 0, navRatio = 0;
+  size_t pos = 4;
+  while (pos + 4 <= length) {
+    const uint32_t key = ubxReadU4(payload + pos);
+    pos += 4;
+    const uint8_t type = key >> 28;
+    const size_t size = type == 1 ? 1 : type == 3 ? 2 : type == 4 ? 4 : 0;
+    if (!size || pos + size > length) return;
+    switch (key) {
+      case UART1_BAUD_KEY:
+        baud = ubxReadU4(payload + pos);
+        mask |= 1u << NUM_CONSTELLATIONS;
+        break;
+      case RATE_MEAS_KEY:
+        measurementMs = payload[pos] | (payload[pos + 1] << 8);
+        mask |= 2u << NUM_CONSTELLATIONS;
+        break;
+      case RATE_NAV_KEY:
+        navRatio = payload[pos] | (payload[pos + 1] << 8);
+        mask |= 4u << NUM_CONSTELLATIONS;
+        break;
+      default:
+        for (size_t i = 0; i < NUM_CONSTELLATIONS; ++i) {
+          if (key != gpsUbxConstellationKeys[i]) continue;
+          mask |= 1u << i;
+          if (payload[pos]) constellations |= 1u << i;
+          break;
+        }
+        break;
+    }
+    pos += size;
+  }
+  if (pos != length) return;
+  if (baud) gpsData.ubxUartBaud = baud; // Also handles the baud handshake's single-key reply.
+  if (mask != (1u << (NUM_CONSTELLATIONS + 3)) - 1 || !baud || !measurementMs || !navRatio)
+    return;
+
+  settings.snapshot.baud = baud;
+  settings.snapshot.measurementMs = measurementMs;
+  settings.snapshot.navRatio = navRatio;
+  settings.snapshot.constellations = constellations;
+  settings.receivedTick = get_tmr10ms();
+  ++settings.receivedCount;
+}
+
+static void gpsUbxSettingsWakeup(uint32_t now)
+{
+  auto& display = settings.snapshot;
+  if (settings.stage == SettingsStage::Baud) {
+    const auto* result = gpsBaudStatus();
+    if (strcmp(result, "pending") == 0) return;
+    display.status = strcmp(result, "verified") == 0 ? "Applied" :
+                     strcmp(result, "fallback verified") == 0 ? "Fallback to 115200 verified" :
+                     "Baud change unverified";
+    settings.stage = SettingsStage::Idle;
+    settings.receivedCount = 0;
+    settings.polled = false;
+  } else if (settings.stage != SettingsStage::Idle &&
+             now - settings.requestTick >= SETTINGS_VERIFY_TICKS) {
+    display.status = "Not verified";
+    settings.stage = SettingsStage::Idle;
+  }
+
+  if (settings.stage == SettingsStage::Queued) {
+    const bool sent = settings.constellation < NUM_CONSTELLATIONS
+        ? gpsUbxSetConstellation(gpsUbxConstellationKeys[settings.constellation],
+                                 display.requestedValue != 0)
+        : gpsUbxSetRate(display.requestedValue);
+    if (sent) {
+      settings.stage = SettingsStage::Verifying;
+      settings.requestCount = settings.receivedCount;
+      settings.requestPvtCount = gpsData.ubxPvtCount;
+      settings.polled = false;
+    }
+    return;
+  }
+
+  if (settings.stage == SettingsStage::Verifying &&
+      settings.receivedCount != settings.requestCount) {
+    bool applied;
+    if (settings.constellation < NUM_CONSTELLATIONS) {
+      applied = ((display.constellations >> settings.constellation) & 1u) ==
+                 display.requestedValue;
+    } else {
+      const auto interval = 1000 / display.requestedValue;
+      applied = uint32_t(display.measurementMs) * display.navRatio == interval &&
+                gpsData.ubxPvtCount - settings.requestPvtCount >= 3 &&
+                gpsData.ubxPvtIntervalMs == interval;
+    }
+    if (applied) {
+      display.status = "Applied";
+      settings.stage = SettingsStage::Idle;
+    }
+  }
+
+  const bool pending = settings.stage == SettingsStage::Verifying;
+  if ((pending || (settings.interested && now - settings.interestTick < 500)) &&
+      (!settings.polled || now - settings.pollTick >= (pending ? 50u : SETTINGS_REFRESH_TICKS))) {
+    gpsUbxPollSettings();
+    settings.pollTick = now;
+    settings.polled = true;
+  }
+}
+#endif
 
 // NAV-SAT can exceed the generic UBX buffer. Stage one record at a time
 // and publish the snapshot only after checking the complete frame.
@@ -273,6 +481,7 @@ void gpsUbxReset()
   probeSent = false;
 #if defined(PCBTX15)
   throttleGsv = false;
+  settings = {};
 #endif
 }
 
@@ -313,7 +522,12 @@ void gpsUbxWakeup(bool detecting)
       break;
     default:
       // Retry missed responses more quickly, then resume normal polling.
-      if (now - lastSatPoll < (gpsRfFresh() ? 300u : 100u)) return;
+      if (now - lastSatPoll < (gpsRfFresh() ? 300u : 100u)) {
+#if defined(PCBTX15)
+        gpsUbxSettingsWakeup(now);
+#endif
+        return;
+      }
       break;
   }
   gpsSendMessage(0x0135, 0, nullptr);  // UBX-NAV-SAT, read-only
@@ -487,9 +701,8 @@ bool gpsNewFrameUBX(uint8_t c)
           throttleGsv = strncmp(gpsData.ubxVersion, "ROM SPG 5.10", 12) == 0;
 #endif
 #if defined(PCBTX15)
-        } else if (msg_type == 0x068b && msg_len == 12 &&
-                   buf[0] == 1 && buf[1] == 0 && ubxReadU4(buf + 4) == UART1_BAUD_KEY) {
-          gpsData.ubxUartBaud = ubxReadU4(buf + 8);
+        } else if (msg_type == 0x068b) {
+          gpsUbxReadSettings(buf, msg_len);
 #endif
         } else if ((msg_type == 0x0500 || msg_type == 0x0501) && msg_len == 2) {
           gpsData.ubxAckType = msg_type == 0x0501 ? 1 : 0;
