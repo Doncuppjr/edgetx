@@ -34,3 +34,11 @@ satellite array. The binding returns nil until a valid UBX NAV-SAT frame
 arrives and omits the satellite array when the snapshot is stale. This binding
 requires a UBX receiver. The Overview page and CSV also work on earlier
 firmware that provides getTxGPS().
+
+For the experimental TX15 UART change, use `gps baud 230400` from the
+radio's USB serial console, then `gps status`. EdgeTX sends a RAM-only
+receiver setting at the old speed, changes the radio's UART after a short
+settling delay, and checks the receiver's baud setting by readback at the
+new speed. If verification fails it tries to return both ends to 115200.
+Use `gps baud 115200` to switch back by request. The measured NAV-PVT
+interval in `gps status` can be used to verify a navigation-rate request.

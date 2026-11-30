@@ -42,6 +42,9 @@
 #include "gps_nmea.h"
 #include "gps_ubx.h"
 #include <ctype.h>
+#if defined(PCBTX15)
+#include <atomic>
+#endif
 
 gpsdata_t gpsData;
 // GPS parsing and Lua both run in the main task. Keep the last complete
@@ -164,7 +167,11 @@ static void gpsBeginScan(uint32_t now)
 
 static void gpsChangeBaudrate(uint32_t now)
 {
-  static constexpr uint32_t rates[] = {9600, 115200, 57600, 19200, 38400};
+  static constexpr uint32_t rates[] = {9600, 115200,
+#if defined(PCBTX15)
+                                       230400,
+#endif
+                                       57600, 19200, 38400};
   const auto setBaudrate = gpsSerialDrv->setBaudrate;
   if (setBaudrate) {
     const auto getBaudrate = gpsSerialDrv->getBaudrate;
@@ -181,6 +188,95 @@ static void gpsChangeBaudrate(uint32_t now)
   }
   gpsBeginScan(now);
 }
+
+#if defined(PCBTX15)
+enum class GpsBaudPhase : uint8_t { Idle, Settling, Verifying };
+static constexpr uint32_t GPS_SAFE_BAUD = 115200;
+static constexpr uint32_t GPS_BAUD_SETTLE_TICKS = 15;
+static constexpr uint32_t GPS_BAUD_VERIFY_TICKS = 200;
+static constexpr uint32_t GPS_BAUD_POLL_TICKS = 25;
+static std::atomic<uint32_t> gpsRequestedBaud{0};
+static std::atomic<const char*> gpsBaudMessage{"idle"};
+static GpsBaudPhase gpsBaudPhase = GpsBaudPhase::Idle;
+static uint32_t gpsTargetBaud;
+static uint32_t gpsBaudPhaseTick;
+static uint32_t gpsBaudPollTick;
+static bool gpsBaudFallback;
+
+bool gpsRequestBaud(uint32_t baud)
+{
+  if ((baud != GPS_SAFE_BAUD && baud != 230400) || gpsGetProtocol() != GPS_PROTOCOL_UBX)
+    return false;
+  uint32_t idle = 0;
+  return gpsRequestedBaud.compare_exchange_strong(idle, baud);
+}
+
+const char* gpsBaudStatus()
+{
+  return gpsRequestedBaud.load() ? "pending" : gpsBaudMessage.load();
+}
+
+static void gpsFinishBaudChange(const char* status)
+{
+  gpsBaudPhase = GpsBaudPhase::Idle;
+  gpsBaudMessage.store(status);
+  gpsRequestedBaud.store(0);
+}
+
+static bool gpsBaudWakeup(uint32_t now)
+{
+  const uint32_t requested = gpsRequestedBaud.load();
+  if (!requested) return false;
+
+  switch (gpsBaudPhase) {
+    case GpsBaudPhase::Idle:
+      if (gpsProtocol != GPS_PROTOCOL_UBX || !gpsSerialDrv->setBaudrate ||
+          !gpsSerialDrv->sendByte || !gpsSerialDrv->sendBuffer) {
+        gpsFinishBaudChange("unavailable");
+      } else if (gpsUbxSetBaud(requested)) {
+        gpsTargetBaud = requested;
+        gpsBaudFallback = false;
+        gpsBaudPhaseTick = now;
+        gpsBaudPhase = GpsBaudPhase::Settling;
+      } else {
+        gpsFinishBaudChange("transmitter busy");
+      }
+      break;
+    case GpsBaudPhase::Settling:
+      if (now - gpsBaudPhaseTick < GPS_BAUD_SETTLE_TICKS) break;
+      gpsSerialDrv->setBaudrate(gpsSerialCtx, gpsTargetBaud);
+      if (gpsSerialDrv->clearRxBuffer) gpsSerialDrv->clearRxBuffer(gpsSerialCtx);
+      gpsUbxResetParser();
+      hasNavSat = false;
+      gpsData.ubxUartBaud = 0;
+      gpsBaudPhaseTick = now;
+      gpsBaudPollTick = now - GPS_BAUD_POLL_TICKS;
+      gpsBaudPhase = GpsBaudPhase::Verifying;
+      break;
+    case GpsBaudPhase::Verifying:
+      if (gpsData.ubxUartBaud == gpsTargetBaud) {
+        gpsFinishBaudChange(gpsBaudFallback ? "fallback verified" : "verified");
+      } else if (now - gpsBaudPhaseTick >= GPS_BAUD_VERIFY_TICKS) {
+        if (gpsTargetBaud != GPS_SAFE_BAUD) {
+          // If the receiver did switch, ask it to return at the new speed.
+          // If it stayed at 115200, it will answer after the host returns.
+          gpsUbxSetBaud(GPS_SAFE_BAUD);
+          gpsTargetBaud = GPS_SAFE_BAUD;
+          gpsBaudFallback = true;
+          gpsBaudPhaseTick = now;
+          gpsBaudPhase = GpsBaudPhase::Settling;
+        } else {
+          gpsBeginScan(now); // Scan both speeds if neither negotiation was verified.
+          gpsFinishBaudChange("recovery scan");
+        }
+      } else if (now - gpsBaudPollTick >= GPS_BAUD_POLL_TICKS && gpsUbxPollBaud()) {
+        gpsBaudPollTick = now;
+      }
+      break;
+  }
+  return true;
+}
+#endif
 
 void gpsNewData(uint8_t c)
 {
@@ -226,6 +322,10 @@ void gpsSetSerialDriver(void* ctx, const etx_serial_driver_t* drv, int protocol)
   gpsSerialCtx = ctx;
   gpsSerialDrv = drv;
   gpsNextBaud = 0;
+#if defined(PCBTX15)
+  gpsFinishBaudChange("idle");
+  gpsData.ubxUartBaud = 0;
+#endif
   gpsBeginScan(get_tmr10ms());
   gpsProtocol = protocol;
   gpsLastFrameTick = gpsScanTick;
@@ -249,6 +349,9 @@ void gpsWakeup()
   }
 
   const auto now = get_tmr10ms();
+#if defined(PCBTX15)
+  if (gpsBaudWakeup(now)) return;
+#endif
   if (gpsProtocol == GPS_PROTOCOL_AUTO) {
     if (now - gpsScanTick >= GPS_SCAN_TICKS &&
         (!gpsSawNmea || now - gpsLastFrameTick >= GPS_SCAN_TICKS)) {

@@ -40,6 +40,9 @@ struct gpsdata_t
   uint32_t lastGgaTick;
   uint32_t lastGsvTick;
   uint32_t ubxPvtCount;
+  uint32_t ubxPvtTowMs;
+  uint32_t ubxPvtIntervalMs;
+  uint32_t ubxUartBaud;
   uint32_t ubxSatCount;
   uint8_t ubxFixType;
   uint8_t ubxFixFlags;
@@ -69,6 +72,11 @@ bool gpsUbxQualityFresh();
 bool gpsHdopFresh();
 bool gpsNavigationFresh();
 bool gpsRfFresh();
+
+#if defined(PCBTX15)
+bool gpsRequestBaud(uint32_t baud);
+const char* gpsBaudStatus();
+#endif
 
 constexpr uint8_t GPS_NAV_SAT_CAPACITY = 64;
 constexpr uint32_t GPS_NAV_SAT_MAX_AGE = 500; // 10 ms ticks, with ~3 s polling

@@ -139,6 +139,43 @@ static bool gpsUbxSetU1(uint32_t key, uint8_t value)
   return true;
 }
 
+#if defined(PCBTX15)
+static constexpr uint32_t UART1_BAUD_KEY = 0x40520001;
+
+bool gpsUbxSetBaud(uint32_t baud)
+{
+  if (!gpsSerialDrv || !gpsSerialDrv->sendByte || !gpsSerialDrv->sendBuffer ||
+      (gpsSerialDrv->txCompleted && !gpsSerialDrv->txCompleted(gpsSerialCtx)))
+    return false;
+
+  const uint32_t key = UART1_BAUD_KEY;
+  uint8_t payload[12] = {0, 1, 0, 0, uint8_t(key), uint8_t(key >> 8),
+                         uint8_t(key >> 16), uint8_t(key >> 24), uint8_t(baud),
+                         uint8_t(baud >> 8), uint8_t(baud >> 16), uint8_t(baud >> 24)};
+  gpsSendMessage(0x068a, sizeof(payload), payload); // VALSET, RAM only
+  return true;
+}
+
+bool gpsUbxPollBaud()
+{
+  if (!gpsSerialDrv || !gpsSerialDrv->sendByte || !gpsSerialDrv->sendBuffer ||
+      (gpsSerialDrv->txCompleted && !gpsSerialDrv->txCompleted(gpsSerialCtx)))
+    return false;
+
+  const uint32_t key = UART1_BAUD_KEY;
+  uint8_t payload[8] = {0, 0, 0, 0, uint8_t(key), uint8_t(key >> 8),
+                        uint8_t(key >> 16), uint8_t(key >> 24)};
+  gpsSendMessage(0x068b, sizeof(payload), payload); // VALGET, RAM layer
+  return true;
+}
+
+static uint32_t ubxReadU4(const uint8_t* bytes)
+{
+  return uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) |
+         (uint32_t(bytes[2]) << 16) | (uint32_t(bytes[3]) << 24);
+}
+#endif
+
 bool gpsUbxSetRate(uint8_t hz)
 {
   if (hz != 1 && hz != 2 && hz != 5 && hz != 10) return false;
@@ -222,6 +259,13 @@ static tmr10ms_t lastSatPoll;
 static bool throttleGsv;
 #endif
 
+#if defined(PCBTX15)
+void gpsUbxResetParser()
+{
+  ubxParserState = 0;
+}
+#endif
+
 void gpsUbxReset()
 {
   ubxParserState = 0;
@@ -282,6 +326,13 @@ static void gpsProcessMessage(uint16_t msg_type, uint16_t msg_len,
   if (msg_type == 0x0107 && msg_len >= 92) {
     auto pvt = (ubxNavPvt_t*)payload;
     gpsData.lastUbxPvtTick = get_tmr10ms();
+    constexpr uint32_t GPS_WEEK_MS = 604800000;
+    if (gpsData.ubxPvtCount && pvt->time < GPS_WEEK_MS &&
+        gpsData.ubxPvtTowMs < GPS_WEEK_MS) {
+      gpsData.ubxPvtIntervalMs =
+          (pvt->time + GPS_WEEK_MS - gpsData.ubxPvtTowMs) % GPS_WEEK_MS;
+    }
+    gpsData.ubxPvtTowMs = pvt->time;
     gpsData.ubxPvtCount++;
     gpsData.ubxFixType = pvt->fixType;
     gpsData.ubxFixFlags = pvt->flags;
@@ -384,7 +435,11 @@ bool gpsNewFrameUBX(uint8_t c)
       }
       if (!streamSat && !streamVersion &&
           ((msg_type != 0x0107 && msg_type != 0x0104 &&
-            msg_type != 0x0500 && msg_type != 0x0501) || msg_len > BUFFER_SIZE)) {
+            msg_type != 0x0500 && msg_type != 0x0501
+#if defined(PCBTX15)
+            && msg_type != 0x068b
+#endif
+            ) || msg_len > BUFFER_SIZE)) {
         state = 9;
         break;
       }
@@ -430,6 +485,11 @@ bool gpsNewFrameUBX(uint8_t c)
           gpsData.ubxVersion[monVerLen < 30 ? monVerLen : 30] = 0;
 #if defined(PCBTX15)
           throttleGsv = strncmp(gpsData.ubxVersion, "ROM SPG 5.10", 12) == 0;
+#endif
+#if defined(PCBTX15)
+        } else if (msg_type == 0x068b && msg_len == 12 &&
+                   buf[0] == 1 && buf[1] == 0 && ubxReadU4(buf + 4) == UART1_BAUD_KEY) {
+          gpsData.ubxUartBaud = ubxReadU4(buf + 8);
 #endif
         } else if ((msg_type == 0x0500 || msg_type == 0x0501) && msg_len == 2) {
           gpsData.ubxAckType = msg_type == 0x0501 ? 1 : 0;

@@ -1801,7 +1801,22 @@ int cliGps(const char ** argv)
     else
       cliSerialPrint("UBX ACK=N/A (none received)");
     cliSerialPrint("UBX version=%s", gpsData.ubxVersion[0] ? gpsData.ubxVersion : "not received");
+    if (gpsGetProtocol() == GPS_PROTOCOL_UBX && navFresh)
+      cliSerialPrint("UBX NAV-PVT interval=%lu ms", (unsigned long)gpsData.ubxPvtIntervalMs);
+#if defined(PCBTX15)
+    cliSerialPrint("GPS baud change=%s receiver=%lu", gpsBaudStatus(),
+                   (unsigned long)gpsData.ubxUartBaud);
+#endif
   }
+#if defined(PCBTX15)
+  else if (!strcmp(argv[1], "baud")) {
+    int baud = 0;
+    if (argv[2] && toInt(argv, 2, &baud) > 0 && gpsRequestBaud(baud))
+      cliSerialPrint("GPS baud change queued (%d, RAM only); check gps status", baud);
+    else
+      cliSerialPrint("gps baud: use 115200 or 230400 with a connected, idle UBX GPS");
+  }
+#endif
   else if (!strcmp(argv[1], "rate")) {
     int hz = 0;
     if (gpsGetProtocol() != GPS_PROTOCOL_UBX ||
@@ -2024,7 +2039,11 @@ const CliCommand cliCommands[] = {
   { "jitter", cliShowJitter, "" },
 #endif
 #if defined(INTERNAL_GPS)
-  { "gps", cliGps, "status|rate <1|2|5|10>|constellation <name> <on|off>|bridge|trace" },
+  { "gps", cliGps, "status|rate <1|2|5|10>|constellation <name> <on|off>|bridge|trace"
+#if defined(PCBTX15)
+                   "|baud <115200|230400>"
+#endif
+  },
 #endif
 #if defined(SPACEMOUSE)
   { "spacemouse", cliSpaceMouse, "poll | tare | startstreaming | stopstreaming | trace" },

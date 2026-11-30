@@ -19,6 +19,11 @@
 
 bool gpsNewFrameUBX(uint8_t c);
 void gpsUbxReset();
+#if defined(PCBTX15)
+void gpsUbxResetParser();
+bool gpsUbxSetBaud(uint32_t baud);
+bool gpsUbxPollBaud();
+#endif
 void gpsUbxWakeup(bool detecting);
 
 // Optional u-blox configuration. Changes affect receiver RAM only.
