@@ -1,8 +1,14 @@
-# TX15 GPS diagnostics
+# EdgeTX GPS
 
-Use the TX15 firmware built with internal GPS enabled and the NAV-SAT Lua
-binding. Copy [TX15 GPS.lua](TX15%20GPS.lua) to the radio SD card at
-/SCRIPTS/TOOLS and open **TX15 GPS** from **SYS → Tools**.
+Copy [EdgeTX GPS.lua](EdgeTX%20GPS.lua) to /SCRIPTS/TOOLS on the radio SD
+card and open **EdgeTX GPS** from **SYS → Tools**. If upgrading from the
+TX15 GPS tool, remove the old TX15 GPS.lua and TX15 GPS.luac files from
+/SCRIPTS/TOOLS.
+
+The tool targets EdgeTX color radios with a 480 × 320 display and an
+internal GPS. Overview and CSV logging use getTxGPS(). Satellites and
+Sky plot require the UBX NAV-SAT Lua binding. Settings uses the receiver
+configuration bindings, currently supplied by this TX15 firmware build.
 
 - **Overview** shows the navigation fix, position, HDOP, satellite totals
   and strongest reported signal.
@@ -20,12 +26,12 @@ binding. Copy [TX15 GPS.lua](TX15%20GPS.lua) to the radio SD card at
   select a row, press **ENTER** to edit, turn to choose, then press
   **ENTER** again to apply. **EXIT** cancels an edit. The measured position
   rate is shown separately from the configured rate. Confirmed changes are
-  saved on the TX15 SD card under /RADIO and restored when UBX GPS connects
+  saved on the radio SD card under /RADIO and restored when UBX GPS connects
   after boot. Receiver writes use RAM. The saved baud is tried with the
   verified handshake. If 230400 fails, EdgeTX tries 115200 while retaining
   the saved preference. The Settings page shows the restore result.
 - **PAGE up/down** changes views. On the three diagnostic views, **ENTER** starts or stops the existing
-  one-sample-per-second navigation CSV in /LOGS.
+  one-sample-per-second navigation CSV in /LOGS, with filenames beginning EdgeTX-GPS-.
 
 The receiver can report satellites before it has a position fix. The radio
 polls NAV-SAT about every three seconds while reports are fresh and

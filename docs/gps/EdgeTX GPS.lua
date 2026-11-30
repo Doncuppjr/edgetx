@@ -1,4 +1,4 @@
--- TX15 internal GPS diagnostics for EdgeTX 3. Install in /SCRIPTS/TOOLS.
+-- EdgeTX internal GPS diagnostics. Install in /SCRIPTS/TOOLS.
 local filename, logError
 local nextLog = 0
 
@@ -44,7 +44,7 @@ end
 
 local function startLog(now)
   local d = getDateTime()
-  local path = string.format("/LOGS/TX15-GPS-%04d%02d%02d-%02d%02d%02d-%u.csv",
+  local path = string.format("/LOGS/EdgeTX-GPS-%04d%02d%02d-%02d%02d%02d-%u.csv",
     d.year, d.mon, d.day, d.hour, d.min, d.sec, now)
   local header = "time_s,api_available,fix_reported,satellites_used,latitude_deg,longitude_deg,altitude_m,speed_m_s,course_deg,hdop\n"
   local ok, err = append(path, "w", header)
@@ -370,7 +370,7 @@ local function run(event)
   if filename and now >= nextLog then writeLog(now, gps) end
 
   lcd.clear()
-  lcd.drawText(12, 8, "TX15 GPS", DBLSIZE)
+  lcd.drawText(12, 8, "EdgeTX GPS", DBLSIZE)
   lcd.drawText(258, 20, pageNames[page] .. "  " .. page .. "/" .. #pageNames, INVERS)
   if page == 1 then drawOverview(gps)
   elseif page == 2 then drawList()
