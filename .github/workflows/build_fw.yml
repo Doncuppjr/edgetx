@@ -11,6 +11,7 @@ on:
       - '.github/workflows/build_fw.yml'
       - 'cmake/**'
       - 'radio/**'
+      - 'docs/headphones/**'
       - 'tools/build-gh.sh'
       - '.gitmodules'
       - 'CMakeLists.txt'
@@ -124,6 +125,35 @@ jobs:
             *.bin
             *.uf2
           retention-days: 15
+          if-no-files-found: error
+
+  tx15-anchor-headphones:
+    name: Build TX15 with Anchor Headphones
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/edgetx/edgetx-dev:latest
+      volumes:
+        - ${{ github.workspace }}:/src
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Build TX15 firmware
+        env:
+          FLAVOR: tx15
+          CMAKE_BUILD_PARALLEL_LEVEL: 4
+          EXTRA_OPTIONS: -DBLUETOOTH=ON -DUART4_POSE_AUDIO_BENCH=ON
+        run: ./tools/build-gh.sh
+      - name: Package the Headphones tool
+        run: |
+          mkdir -p 'headphones/SCRIPTS/TOOLS'
+          cp 'docs/headphones/EdgeTX Headphones.lua' 'headphones/SCRIPTS/TOOLS/'
+          cp tx15-*.uf2 headphones/tx15-anchor-headphones.uf2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tx15-anchor-headphones
+          path: headphones/
           if-no-files-found: error
 
   package:

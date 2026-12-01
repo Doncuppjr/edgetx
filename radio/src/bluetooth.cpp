@@ -155,6 +155,41 @@ void Bluetooth::processTrainerFrame(const uint8_t * buffer)
     trainerInput[channel+1] = ((buffer[i+1] & 0x0f) << 4) + ((buffer[i+2] & 0xf0) >> 4) + ((buffer[i+2] & 0x0f) << 8) - 1500;
   }
 
+  recordTrainerFrame();
+}
+
+#if defined(UART4_POSE_AUDIO_BENCH)
+void Bluetooth::processPoseFrame(const uint8_t* buffer)
+{
+  int16_t channels[3];
+  for (unsigned axis = 0; axis < 3; ++axis) {
+    const int16_t angle = uint16_t(buffer[2 + 2 * axis]) |
+                          (uint16_t(buffer[3 + 2 * axis]) << 8);
+    if (angle < -18000 || angle > 18000) {
+#if defined(DEBUG_TRAINER_TIMING)
+      ++poseRange;
+      if (buffer[8]) poseRxTrace[buffer[8]] |= 8;
+#endif
+      return;
+    }
+    channels[axis] = (1500 * 18000 + int32_t(angle) * 512) / 18000 - 1500;
+  }
+  for (unsigned axis = 0; axis < 3; ++axis) trainerInput[axis] = channels[axis];
+  for (unsigned channel = 3; channel < BLUETOOTH_TRAINER_CHANNELS; ++channel)
+    trainerInput[channel] = 0;
+#if defined(DEBUG_TRAINER_TIMING)
+  ++poseDecoded;
+  if (buffer[8]) {
+    poseRxTrace[buffer[8]] |= 1;
+    trainerInput[7] = 1000 + buffer[8] - 1500;
+  }
+#endif
+  recordTrainerFrame();
+}
+#endif
+
+void Bluetooth::recordTrainerFrame()
+{
   trainerResetTimer();
   const uint32_t now = get_tmr10ms();
   if (now - trainerDiagnostics.lastFrame > 100) {
@@ -230,6 +265,16 @@ void Bluetooth::processTrainerByte(uint8_t data)
 {
   static uint8_t dataState = STATE_DATA_IDLE;
 
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(DEBUG_TRAINER_TIMING)
+  if (data == START_STOP &&
+      (dataState == STATE_DATA_IN_FRAME || dataState == STATE_DATA_XOR) &&
+      bufferIndex >= 2 && bufferIndex < BLUETOOTH_PACKET_SIZE &&
+      buffer[0] == 0x92 && buffer[1] == 1) {
+    ++poseShort;
+    if (bufferIndex >= 9 && buffer[8]) poseRxTrace[buffer[8]] |= 2;
+  }
+#endif
+
   switch (dataState) {
     case STATE_DATA_START:
       if (data == START_STOP) {
@@ -292,6 +337,10 @@ void Bluetooth::processTrainerByte(uint8_t data)
     if (crc == buffer[BLUETOOTH_PACKET_SIZE - 1]) {
       if (buffer[0] == TRAINER_FRAME) {
         processTrainerFrame(buffer);
+#if defined(UART4_POSE_AUDIO_BENCH)
+      } else if (buffer[0] == 0x92 && buffer[1] == 1) {
+        processPoseFrame(buffer);
+#endif
       } else if (buffer[0] == 0x91 && buffer[1] == 1 &&
                  buffer[2] < TrainerDiagnostics::RECORD_COUNT) {
         const auto read32 = [](const uint8_t* bytes) {
@@ -300,9 +349,19 @@ void Bluetooth::processTrainerByte(uint8_t data)
         };
         trainerDiagnostics.records[buffer[2]] = {
             read32(buffer + 3), read32(buffer + 7), get_tmr10ms(), buffer[11], true};
+#if defined(UART4_POSE_AUDIO_BENCH)
+        if (buffer[2] == 7)
+          bluetoothBenchAudioReceiverReady((buffer[11] & 0x81) == 0x81);
+#endif
       }
     } else {
       ++trainerDiagnostics.checksumErrors;
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(DEBUG_TRAINER_TIMING)
+      if (buffer[0] == 0x92 && buffer[1] == 1) {
+        ++poseCrc;
+        if (buffer[8]) poseRxTrace[buffer[8]] |= 4;
+      }
+#endif
     }
     dataState = STATE_DATA_IDLE;
   }
@@ -804,15 +863,34 @@ void Bluetooth::wakeup()
     ++initAttemptCount;
     bluetoothInit(BLUETOOTH_FACTORY_BAUDRATE, true);
     state = BLUETOOTH_STATE_FACTORY_BAUDRATE_INIT;
+#if defined(UART4_POSE_AUDIO_BENCH)
+    benchBaudAttempt = !otaRequested && initAttemptCount <= 2 &&
+                       g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
+                       g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH;
+    if (benchBaudAttempt) {
+      // Anchor can wake from System OFF when the module enable is asserted.
+      // Let its bootloader hand off and the factory UART start before the command.
+      wakeupTime = now + 50; // 500 ms
+      return;
+    }
+#endif
   }
 
   if (state == BLUETOOTH_STATE_FACTORY_BAUDRATE_INIT) {
+#if defined(UART4_POSE_AUDIO_BENCH)
+    writeString(benchBaudAttempt ? "AT+BAUD1M" : "AT+BAUD4");
+#else
     writeString("AT+BAUD4");
+#endif
     state = BLUETOOTH_STATE_BAUDRATE_SENT;
     wakeupTime = now + 10; /* 100ms */
   }
   else if (state == BLUETOOTH_STATE_BAUDRATE_SENT) {
+#if defined(UART4_POSE_AUDIO_BENCH)
+    bluetoothInit(benchBaudAttempt ? 1000000 : BLUETOOTH_DEFAULT_BAUDRATE, true);
+#else
     bluetoothInit(BLUETOOTH_DEFAULT_BAUDRATE, true);
+#endif
     state = BLUETOOTH_STATE_BAUDRATE_INIT;
     readline(false);
     wakeupTime = now + 10; /* 100ms */

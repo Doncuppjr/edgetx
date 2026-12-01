@@ -47,6 +47,10 @@ struct stm32_serial_state {
     stm32_send_buffer  tx_buf;
   } u;
   etx_serial_callbacks_t callbacks;
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(STM32H7)
+  uint32_t tx_dma_count;
+  uint32_t tx_dma_started;
+#endif
 };
 
 enum _STM32_USART {
@@ -129,6 +133,68 @@ static uint8_t _on_send_single_buffer(uint8_t* data)
   return 1;
 }
 
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(STM32H7)
+static bool use_uart4_tx_dma(const stm32_serial_state* state)
+{
+  return state->sp && state->sp->usart->USARTx == UART4 &&
+         state->sp->usart->txDMA && state->sp->tx_buffer.length;
+}
+
+// Called with interrupts masked or from the UART IRQ. The producer also
+// checks the DMA stream so it can retire a completed transfer if the UART
+// completion interrupt was delayed or missed.
+static void kick_uart4_tx_dma(stm32_serial_state* state)
+{
+  auto& fifo = state->u.tx_fifo;
+  const auto usart = state->sp->usart;
+  const auto& buffer = state->sp->tx_buffer;
+  if (LL_DMA_IsEnabledStream(usart->txDMA, usart->txDMA_Stream)) return;
+
+  if (state->tx_dma_count) {
+    const auto remaining = LL_DMA_GetDataLength(usart->txDMA, usart->txDMA_Stream);
+    const auto transferred = state->tx_dma_count - MIN(remaining, state->tx_dma_count);
+    fifo.ridx = (fifo.ridx + transferred) & (buffer.length - 1U);
+    state->tx_dma_count = 0;
+  }
+
+  if (fifo.ridx == fifo.widx) {
+    LL_USART_DisableIT_TC(usart->USARTx);
+    return;
+  }
+  if (!stm32_usart_tx_completed(usart)) {
+    LL_USART_EnableIT_TC(usart->USARTx);
+    return;
+  }
+
+  const auto start = fifo.ridx;
+  const auto end = fifo.widx;
+  const auto count = end > start ? end - start : buffer.length - start;
+  // The generic helper checks TXE and stream idle. Only mark the range as
+  // active after confirming it actually started.
+  LL_USART_ClearFlag_TC(usart->USARTx);
+  stm32_usart_send_buffer(usart, buffer.buffer + start, count);
+  if (LL_DMA_IsEnabledStream(usart->txDMA, usart->txDMA_Stream) ||
+      LL_DMA_GetDataLength(usart->txDMA, usart->txDMA_Stream) == 0) {
+    state->tx_dma_count = count;
+    ++state->tx_dma_started;
+    LL_USART_EnableIT_TC(usart->USARTx);
+  }
+}
+
+static void service_uart4_tx_dma(stm32_serial_state* state)
+{
+  auto uart = state->sp->usart->USARTx;
+  if (!LL_USART_IsEnabledIT_TC(uart) || !LL_USART_IsActiveFlag_TC(uart)) return;
+  LL_USART_DisableIT_TC(uart);
+  kick_uart4_tx_dma(state);
+}
+
+uint32_t stm32SerialTxDmaStarted(void* ctx)
+{
+  return ctx ? static_cast<stm32_serial_state*>(ctx)->tx_dma_started : 0;
+}
+#endif
+
 static inline void _usart_isr_handler(_STM32_USART n)
 {
   auto st = &(_serial_states[n]);
@@ -139,6 +205,9 @@ static inline void _usart_isr_handler(_STM32_USART n)
   auto old_st = _isr_state;
   _isr_state = st;
 
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(STM32H7)
+  if (use_uart4_tx_dma(st)) service_uart4_tx_dma(st);
+#endif
   stm32_usart_isr(st->sp->usart, &st->callbacks);
 
   _isr_state = old_st;
@@ -329,6 +398,17 @@ static void stm32_serial_deinit(void* ctx)
   // !st->sp: state already freed, make de-init idempotent
   if (!st || !st->sp) return;
 
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(STM32H7)
+  if (use_uart4_tx_dma(st)) {
+    const auto usart = st->sp->usart;
+    LL_USART_DisableIT_TC(usart->USARTx);
+    LL_USART_DisableDMAReq_TX(usart->USARTx);
+    if (st->tx_dma_count) {
+      LL_DMA_DisableStream(usart->txDMA, usart->txDMA_Stream);
+      while (LL_DMA_IsEnabledStream(usart->txDMA, usart->txDMA_Stream)) {}
+    }
+  }
+#endif
   stm32_usart_deinit(st->sp->usart);
   stm32_serial_free_state(st);
 }
@@ -344,6 +424,19 @@ static void stm32_serial_send_byte(void* ctx, uint8_t c)
 
   auto sp = st->sp;
   auto buf_len = sp->tx_buffer.length;
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(STM32H7)
+  if (use_uart4_tx_dma(st)) {
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    auto& fifo = st->u.tx_fifo;
+    if (!_fifo_full(&fifo, buf_len)) {
+      _fifo_push(c, &fifo, buf_len, sp->tx_buffer.buffer);
+      kick_uart4_tx_dma(st);
+    }
+    if (!mask) __enable_irq();
+    return;
+  }
+#endif
   if (buf_len > 0) {
   
     auto buf_st = &st->u.tx_fifo;
@@ -384,6 +477,21 @@ static void stm32_serial_send_buffer(void* ctx, const uint8_t* data, uint32_t si
   // try TX DMA first
   auto sp = st->sp;
   auto usart = sp->usart;
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(STM32H7)
+  if (use_uart4_tx_dma(st)) {
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    auto& fifo = st->u.tx_fifo;
+    const auto& buffer = sp->tx_buffer;
+    while (size && !_fifo_full(&fifo, buffer.length)) {
+      _fifo_push(*data++, &fifo, buffer.length, buffer.buffer);
+      --size;
+    }
+    kick_uart4_tx_dma(st);
+    if (!mask) __enable_irq();
+    return;
+  }
+#endif
   if (usart->txDMA && _IS_DMA_BUFFER(data) && _IS_ALIGNED(data)) {
     stm32_usart_send_buffer(usart, data, size);
     return;
@@ -410,6 +518,17 @@ static bool stm32_serial_tx_completed(void* ctx)
   auto st = (stm32_serial_state*)ctx;
   if (!st) return 1;
 
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(STM32H7)
+  if (use_uart4_tx_dma(st)) {
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    kick_uart4_tx_dma(st);
+    const bool complete = st->u.tx_fifo.ridx == st->u.tx_fifo.widx &&
+                          LL_USART_IsActiveFlag_TC(st->sp->usart->USARTx);
+    if (!mask) __enable_irq();
+    return complete;
+  }
+#endif
   return stm32_usart_tx_completed(st->sp->usart);
 }
 
@@ -418,7 +537,7 @@ static void stm32_wait_tx_completed(void* ctx)
   auto st = (stm32_serial_state*)ctx;
   if (!st) return;
 
-  while(!stm32_usart_tx_completed(st->sp->usart));
+  while(!stm32_serial_tx_completed(ctx));
 }
 
 static void stm32_enable_rx(void* ctx)
@@ -590,7 +709,7 @@ static void stm32_serial_clear_rx_buffer(void* ctx)
 static uint32_t stm32_serial_get_baudrate(void* ctx)
 {
   auto st = (stm32_serial_state*)ctx;
-  if (!st) return 0;
+  if (!st || !st->sp) return 0;
 
   auto sp = st->sp;
   auto usart = sp->usart;
@@ -650,6 +769,33 @@ const etx_serial_driver_t STM32SerialDriver = {
   .setIdleCb = stm32_serial_set_idle_cb,
   .setBaudrateCb = nullptr,
 };
+
+#if defined(UART4_POSE_AUDIO_BENCH)
+bool stm32SerialTrySendFrame(void* ctx, const uint8_t* data, size_t size)
+{
+  auto st = static_cast<stm32_serial_state*>(ctx);
+  if (!st || !st->sp || !st->sp->tx_buffer.length) return false;
+  const auto& buffer = st->sp->tx_buffer;
+  auto& fifo = st->u.tx_fifo;
+#if defined(STM32H7)
+  if (use_uart4_tx_dma(st)) kick_uart4_tx_dma(st);
+#endif
+  const size_t free = (fifo.ridx - fifo.widx - 1U) & (buffer.length - 1U);
+  // Keep room for short AT commands even when the PCM stream is backlogged.
+  if (size + 64 > free) return false;
+  const size_t first = size < buffer.length - fifo.widx
+                           ? size : buffer.length - fifo.widx;
+  memcpy(buffer.buffer + fifo.widx, data, first);
+  memcpy(buffer.buffer, data + first, size - first);
+  fifo.widx = (fifo.widx + size) & (buffer.length - 1U);
+#if defined(STM32H7)
+  if (use_uart4_tx_dma(st)) kick_uart4_tx_dma(st);
+  else
+#endif
+    stm32_usart_enable_tx_irq(st->sp->usart);
+  return true;
+}
+#endif
 
 bool stm32SerialTrySendByte(void* ctx, uint8_t byte)
 {

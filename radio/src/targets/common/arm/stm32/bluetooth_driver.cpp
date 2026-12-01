@@ -37,9 +37,15 @@ static const stm32_usart_t btUSART = {
   .rxGPIO = BT_RX_GPIO,
   .IRQn = BT_USART_IRQn,
   .IRQ_Prio = BT_USART_IRQ_PRIORITY,
+#if defined(BT_BENCH_TX_DMA)
+  .txDMA = BT_BENCH_TX_DMA,
+  .txDMA_Stream = BT_BENCH_TX_DMA_STREAM,
+  .txDMA_Channel = BT_BENCH_TX_DMA_REQUEST,
+#else
   .txDMA = nullptr,
   .txDMA_Stream = 0,
   .txDMA_Channel = 0,
+#endif
   .rxDMA = nullptr,
   .rxDMA_Stream = 0,
   .rxDMA_Channel = 0,
@@ -53,6 +59,497 @@ volatile uint8_t btChipPresent = 0;
 
 void* _bt_usart_ctx = nullptr;
 static volatile bool btMaintenance = false;
+
+#if defined(UART4_POSE_AUDIO_BENCH)
+#include "bluetooth.h"
+#include "timers_driver.h"
+#include "cue_adpcm.h"
+#include "speaker_fallback.h"
+#include "edgetx.h"
+#include "tasks/mixer_task.h"
+
+static volatile BluetoothAudioMode audioMode = BluetoothAudioMode::Auto;
+static volatile uint32_t audioSent, audioDropped;
+static volatile uint32_t receiverHeartbeat;
+static volatile bool speakerOff;
+static SpeakerFallback speakerFallback;
+static volatile uint8_t remoteVolume = 100;
+static volatile uint8_t pendingHeadphoneCommand;
+static uint8_t pendingHeadphoneAddress[7];
+static bool headphoneReconnectPaused;
+static bool headphoneSelectionPending;
+static bool headphoneVolumeEdited;
+
+// Alternate records so a power cut during a write leaves the previous setting readable.
+struct HeadphoneProfile {
+  uint32_t magic;
+  uint32_t generation;
+  uint8_t address[6];
+  uint8_t addressType;
+  uint8_t volume;
+  uint16_t reserved;
+  uint16_t checksum;
+};
+static_assert(sizeof(HeadphoneProfile) == 20 && offsetof(HeadphoneProfile, checksum) == 18);
+static constexpr uint32_t HEADPHONE_PROFILE_MAGIC = 0x31504845; // EHP1
+static constexpr const char* headphoneProfileFiles[] = {
+  RADIO_PATH "/phones0.cfg", RADIO_PATH "/phones1.cfg",
+};
+static HeadphoneProfile headphoneProfile{};
+static int headphoneProfileSlot = -1;
+static bool headphoneProfileLoaded;
+static uint8_t headphoneSavedVolume = 100;
+static volatile int headphoneSaveResult;
+static volatile unsigned headphoneSaveStage;
+
+void bluetoothHeadphonesProfileStatus(int& result, unsigned& stage, int& slot)
+{
+  result = headphoneSaveResult;
+  stage = headphoneSaveStage;
+  slot = headphoneProfileSlot;
+}
+
+static uint16_t headphoneProfileChecksum(const HeadphoneProfile& profile)
+{
+  return crc16(CRC_1021, reinterpret_cast<const uint8_t*>(&profile),
+               offsetof(HeadphoneProfile, checksum));
+}
+
+static bool readHeadphoneProfile(int slot, HeadphoneProfile& profile)
+{
+  FIL file;
+  if (f_open(&file, headphoneProfileFiles[slot], FA_READ) != FR_OK) return false;
+  UINT count;
+  const bool full = f_size(&file) == sizeof(profile) &&
+                    f_read(&file, &profile, sizeof(profile), &count) == FR_OK &&
+                    count == sizeof(profile);
+  f_close(&file);
+  return full && profile.magic == HEADPHONE_PROFILE_MAGIC && profile.addressType <= 1 &&
+         profile.volume <= 100 && !profile.reserved &&
+         profile.checksum == headphoneProfileChecksum(profile);
+}
+
+static void saveHeadphoneProfile(uint8_t volume)
+{
+  auto next = headphoneProfile;
+  ++next.generation;
+  next.volume = volume;
+  next.checksum = headphoneProfileChecksum(next);
+  const int slot = headphoneProfileSlot == 0 ? 1 : 0;
+  FIL file;
+  headphoneSaveStage = 1;
+  auto result = f_open(&file, headphoneProfileFiles[slot], FA_WRITE | FA_CREATE_ALWAYS);
+  headphoneSaveResult = result;
+  if (result != FR_OK) return;
+
+  headphoneSaveStage = 2;
+  UINT count;
+  result = f_write(&file, &next, sizeof(next), &count);
+  if (result == FR_OK && count != sizeof(next)) result = FR_DISK_ERR;
+  if (result == FR_OK) {
+    headphoneSaveStage = 3;
+    result = f_sync(&file);
+  }
+  const auto closed = f_close(&file);
+  if (result == FR_OK && closed != FR_OK) {
+    headphoneSaveStage = 4;
+    result = closed;
+  }
+  headphoneSaveResult = result;
+  if (result != FR_OK) return;
+  headphoneSaveStage = 5;
+  headphoneProfile.generation = next.generation;
+  headphoneProfileSlot = slot;
+  headphoneSavedVolume = volume;
+}
+
+bool audioSetInternalSpeakerPower(bool enabled);
+
+void bluetoothBenchAudioEnable(BluetoothAudioMode mode) { audioMode = mode; }
+
+void bluetoothBenchAudioReceiverReady(bool ready)
+{
+  receiverHeartbeat = ready ? (timersGetMsTick() & ~1U) | 1U : 0U;
+}
+
+static bool audioTransportConnected()
+{
+  return bluetooth.state == BLUETOOTH_STATE_CONNECTED && bluetoothBenchBaud() == 1000000;
+}
+
+static bool audioReceiverReady(uint32_t now)
+{
+  const uint32_t heartbeat = receiverHeartbeat;
+  return heartbeat && now - (heartbeat & ~1U) < 3500 && audioTransportConnected();
+}
+
+void bluetoothBenchSpeakerStatus(unsigned &mode, bool &ready, bool &off)
+{
+  mode = unsigned(audioMode);
+  ready = audioReceiverReady(timersGetMsTick());
+  off = speakerOff;
+}
+
+HeadphonesStatus bluetoothHeadphonesStatus()
+{
+  mixerTaskLock();
+  const auto state = bluetooth.trainerDiagnostics.records[8];
+  mixerTaskUnlock();
+
+  HeadphonesStatus status{};
+  if (state.received && get_tmr10ms() - state.updated < 350 && audioTransportConnected()) {
+    status.flags = state.auxiliary;
+    for (unsigned i = 0; i < 4; ++i) status.address[i] = state.first >> (8 * i);
+    for (unsigned i = 0; i < 2; ++i) status.address[4 + i] = state.second >> (8 * i);
+  }
+  status.addressType = state.second >> 16;
+  status.volume = remoteVolume;
+  status.ready = audioReceiverReady(timersGetMsTick());
+  status.speakerOff = speakerOff;
+  return status;
+}
+
+static bool queueHeadphoneCommand(unsigned command, const HeadphoneProfile* profile = nullptr)
+{
+  const uint32_t irqState = __get_PRIMASK();
+  __disable_irq();
+  const bool queued = !pendingHeadphoneCommand;
+  if (queued) {
+    if (profile) {
+      pendingHeadphoneAddress[0] = profile->addressType;
+      memcpy(pendingHeadphoneAddress + 1, profile->address, sizeof(profile->address));
+    }
+    pendingHeadphoneCommand = command;
+  }
+  if (!irqState) __enable_irq();
+  return queued;
+}
+
+bool bluetoothHeadphonesCommand(unsigned command)
+{
+  const auto status = bluetoothHeadphonesStatus();
+  if (command < 1 || command > 3 || !(status.flags & 0x80) ||
+      (command == 2 && !(status.flags & 2)) || !queueHeadphoneCommand(command))
+    return false;
+
+  // Scan and Disconnect suspend automatic selection until Connect or a reboot.
+  headphoneReconnectPaused = command != 2;
+  headphoneSelectionPending = command == 2;
+  return true;
+}
+
+void bluetoothHeadphonesWakeup()
+{
+  if (!headphoneProfileLoaded) {
+    if (!sdMounted()) return;
+    for (int slot = 0; slot < 2; ++slot) {
+      HeadphoneProfile candidate{};
+      if (readHeadphoneProfile(slot, candidate) &&
+          (headphoneProfileSlot < 0 ||
+           int32_t(candidate.generation - headphoneProfile.generation) > 0)) {
+        headphoneProfile = candidate;
+        headphoneProfileSlot = slot;
+      }
+    }
+    headphoneProfileLoaded = true;
+    if (headphoneProfileSlot >= 0) {
+      headphoneSavedVolume = headphoneProfile.volume;
+      if (!headphoneVolumeEdited) remoteVolume = headphoneSavedVolume;
+    }
+  }
+
+  const auto now = get_tmr10ms();
+  static tmr10ms_t lastPoll = now - 20;
+  if (tmr10ms_t(now - lastPoll) < 20) return;
+  lastPoll = now;
+
+  const auto status = bluetoothHeadphonesStatus();
+  const bool selected = (status.flags & 0x50) == 0x50;
+  if (headphoneSelectionPending && selected && status.ready) {
+    headphoneSelectionPending = false;
+    if (headphoneProfile.magic != HEADPHONE_PROFILE_MAGIC ||
+        status.addressType != headphoneProfile.addressType ||
+        memcmp(status.address, headphoneProfile.address, sizeof(status.address))) {
+      headphoneProfile.magic = HEADPHONE_PROFILE_MAGIC;
+      headphoneProfile.addressType = status.addressType;
+      memcpy(headphoneProfile.address, status.address, sizeof(status.address));
+      headphoneSavedVolume = 255; // Force a save even if volume is unchanged.
+    }
+  }
+  if (headphoneProfile.magic != HEADPHONE_PROFILE_MAGIC) return;
+
+  static tmr10ms_t lastSave = now - 100;
+  const uint8_t volume = remoteVolume;
+  if (volume != headphoneSavedVolume && sdMounted() && tmr10ms_t(now - lastSave) >= 100) {
+    lastSave = now;
+    saveHeadphoneProfile(volume);
+  }
+
+  // Anchor announces support and acknowledges the target in its periodic status.
+  // Retry against a restarted Anchor without repeatedly interrupting its BLE scan.
+  static tmr10ms_t lastRestore = now - 200;
+  if (!headphoneReconnectPaused && !headphoneSelectionPending && !selected &&
+      (status.flags & 0xc0) == 0xc0 && tmr10ms_t(now - lastRestore) >= 200 &&
+      queueHeadphoneCommand(4, &headphoneProfile))
+    lastRestore = now;
+}
+
+bool bluetoothHeadphonesVolume(unsigned volume)
+{
+  if (volume > 100) return false;
+  headphoneVolumeEdited = true;
+  remoteVolume = volume;
+  return true;
+}
+
+bool bluetoothHeadphonesTestCue()
+{
+  if (!audioReceiverReady(timersGetMsTick()) || audioMode == BluetoothAudioMode::Off)
+    return false;
+  audioQueue.playTone(700, 200, 20, PLAY_NOW | PLAY_PURE);
+  return true;
+}
+
+static size_t encodeUartPacket(const uint8_t* packet, size_t size, uint8_t* frame)
+{
+  size_t code = 2, next = 3;
+  frame[0] = 0;
+  frame[1] = 0xff;
+  for (size_t i = 0; i < size; ++i) {
+    if (packet[i]) frame[next++] = packet[i];
+    else {
+      frame[code] = next - code;
+      code = next++;
+    }
+  }
+  frame[code] = next - code;
+  frame[next++] = 0;
+  return next;
+}
+
+static void sendHeadphoneCommand()
+{
+  const unsigned command = pendingHeadphoneCommand;
+  if (!command) return;
+  if (!audioTransportConnected()) {
+    pendingHeadphoneCommand = 0;
+    return;
+  }
+  uint8_t packet[11] = {3, uint8_t(command)};
+  const size_t size = command == 4 ? sizeof(packet) : 4;
+  if (command == 4) memcpy(packet + 2, pendingHeadphoneAddress, sizeof(pendingHeadphoneAddress));
+  unsigned sum = 0, accumulated = 0;
+  for (size_t i = 0; i < size - 2; ++i) {
+    sum += packet[i];
+    accumulated += sum;
+  }
+  packet[size - 2] = sum % 255;
+  packet[size - 1] = accumulated % 255;
+
+  uint8_t frame[sizeof(packet) + 4];
+  const size_t frameSize = encodeUartPacket(packet, size, frame);
+  const uint32_t irqState = __get_PRIMASK();
+  __disable_irq();
+  const bool sent = stm32SerialTrySendFrame(_bt_usart_ctx, frame, frameSize);
+  if (sent) pendingHeadphoneCommand = 0;
+  if (!irqState) __enable_irq();
+  if (sent && command != 1)
+    bluetoothBenchAudioEnable(command == 3 ? BluetoothAudioMode::Off : BluetoothAudioMode::Auto);
+}
+
+static void updateInternalSpeaker()
+{
+  const auto now = timersGetMsTick();
+  const bool desired = speakerFallback.speakerOff(now, audioMode != BluetoothAudioMode::Off,
+                                                   audioReceiverReady(now));
+  static uint32_t lastError;
+  static bool retry;
+  if (desired == speakerOff || (retry && now - lastError < 250)) return;
+  retry = !audioSetInternalSpeakerPower(!desired);
+  if (retry) lastError = now;
+  else speakerOff = desired;
+}
+uint32_t bluetoothBenchAudioSent() { return audioSent; }
+uint32_t bluetoothBenchAudioDropped() { return audioDropped; }
+
+void bluetoothBenchRxDiagnostics(uint32_t (&values)[4])
+{
+  values[0] = stm32SerialRxErrors(_bt_usart_ctx);
+  values[1] = stm32SerialRxOverruns(_bt_usart_ctx);
+  values[2] = stm32SerialRxHighWater(_bt_usart_ctx);
+#if defined(BT_BENCH_TX_DMA)
+  values[3] = LL_USART_IsEnabledFIFO(BT_USART);
+#else
+  values[3] = 0;
+#endif
+}
+
+bool bluetoothBenchRxFifo(bool enabled)
+{
+#if defined(BT_BENCH_TX_DMA)
+  if (!_bt_usart_ctx || btMaintenance || !STM32SerialDriver.txCompleted(_bt_usart_ctx)) return false;
+  if (bool(LL_USART_IsEnabledFIFO(BT_USART)) == enabled) return true;
+  const uint32_t mask = __get_PRIMASK();
+  __disable_irq();
+  LL_USART_Disable(BT_USART);
+  if (enabled) LL_USART_EnableFIFO(BT_USART);
+  else LL_USART_DisableFIFO(BT_USART);
+  LL_USART_Enable(BT_USART);
+  if (!mask) __enable_irq();
+  return true;
+#else
+  return false;
+#endif
+}
+
+uint32_t bluetoothBenchBaud()
+{
+  const uint32_t irqState = __get_PRIMASK();
+  __disable_irq();
+  const uint32_t baud = _bt_usart_ctx && !btMaintenance
+                            ? STM32SerialDriver.getBaudrate(_bt_usart_ctx) : 0;
+  if (!irqState) __enable_irq();
+  return baud;
+}
+
+struct CueAudioBlock {
+  uint8_t bytes[CUE_BYTES];
+  uint32_t captureUs;
+  uint16_t sequence;
+};
+
+static CueAudioBlock audioQueueBlocks[8];
+static unsigned audioRead, audioCount;
+static uint32_t audioLastWire;
+static uint32_t audioFull, audioStale, audioOffline, audioUartBusy;
+static uint32_t audioMinSpacing = UINT32_MAX, audioMaxSpacing;
+void bluetoothBenchAudioPacing(uint32_t (&result)[7])
+{
+  result[0] = audioFull;
+  result[1] = audioStale;
+  result[2] = audioOffline;
+  result[3] = audioUartBusy;
+#if defined(BT_BENCH_TX_DMA)
+  result[4] = stm32SerialTxDmaStarted(_bt_usart_ctx);
+#else
+  result[4] = 0;
+#endif
+  result[5] = audioMinSpacing == UINT32_MAX ? 0 : audioMinSpacing;
+  result[6] = audioMaxSpacing;
+}
+struct AudioTrace { uint16_t sequence; uint32_t captureUs, uartUs; };
+static AudioTrace audioTrace[32];
+
+bool bluetoothBenchAudioTrace(uint16_t sequence, uint32_t &captureUs, uint32_t &uartUs)
+{
+  uint32_t mask = __get_PRIMASK();
+  __disable_irq();
+  const AudioTrace trace = audioTrace[sequence % 32];
+  if (!mask) __enable_irq();
+  captureUs = trace.captureUs;
+  uartUs = trace.uartUs;
+  return trace.uartUs && trace.sequence == sequence;
+}
+
+static bool cueLinkReady()
+{
+  const auto mode = audioMode;
+  return (mode == BluetoothAudioMode::On && audioTransportConnected()) ||
+         (mode == BluetoothAudioMode::Auto && audioReceiverReady(timersGetMsTick()));
+}
+
+void bluetoothMirrorPcm(const int16_t* samples, uint16_t count)
+{
+  if (!cueLinkReady() || !count || count > CUE_SAMPLES) return;
+  static uint16_t sequence;
+  static int initialIndex = 24;
+  ++sequence;
+  if (audioCount == 8) {
+    ++audioFull;
+    ++audioDropped;
+    return;
+  }
+
+  auto &block = audioQueueBlocks[(audioRead + audioCount) % 8];
+  auto *packet = block.bytes;
+  block.sequence = sequence;
+  block.captureUs = timersGetUsTick();
+  packet[0] = 2;
+  packet[1] = sequence;
+  packet[2] = sequence >> 8;
+  const int volume = remoteVolume;
+  if (!volume) initialIndex = 0;
+  const auto scaled = [&](unsigned i) { return i < count ? (volume == 100 ? int(samples[i]) : int(samples[i]) * volume / 100) : 0; };
+  const int firstSample = scaled(0);
+  packet[3] = uint16_t(firstSample);
+  packet[4] = uint16_t(firstSample) >> 8;
+  packet[5] = initialIndex;
+  cue_ima ima{firstSample, initialIndex};
+  for (unsigned i = 1; i < CUE_SAMPLES; i += 2) {
+    unsigned low = cue_ima_encode(&ima, scaled(i));
+    unsigned high = i+1 < CUE_SAMPLES ? cue_ima_encode(&ima, scaled(i + 1)) : 0;
+    packet[6 + (i-1)/2] = low | (high << 4);
+  }
+  initialIndex = ima.index;
+  unsigned sum = 0, accumulated = 0;
+  for (unsigned i = 0; i < CUE_BYTES - 2; ++i) {
+    sum += packet[i];
+    accumulated += sum;
+  }
+  packet[CUE_BYTES - 2] = sum % 255;
+  packet[CUE_BYTES - 1] = accumulated % 255;
+  ++audioCount;
+}
+
+void bluetoothPcmService()
+{
+  updateInternalSpeaker();
+  sendHeadphoneCommand();
+  if (!audioCount) return;
+  if (!cueLinkReady()) {
+    audioOffline += audioCount;
+    audioDropped += audioCount;
+    audioRead = audioCount = 0;
+    return;
+  }
+  const uint32_t now = timersGetUsTick();
+  // The mixer produces one block per 10 ms of audio. Discard stale
+  // frames before pacing, and allow one fresh frame per audio-task wakeup.
+  // A frame uses under 2 ms on the 1 Mbaud wire. Leave room between starts
+  // while letting the queue recover after an unusually late wakeup.
+  while (audioCount && uint32_t(now - audioQueueBlocks[audioRead].captureUs) > 60000) {
+    audioRead = (audioRead + 1) % 8;
+    --audioCount;
+    ++audioStale;
+    ++audioDropped;
+  }
+  if (!audioCount || uint32_t(now - audioLastWire) < 6000) return;
+  const auto &block = audioQueueBlocks[audioRead];
+
+  uint8_t frame[CUE_BYTES + 4];
+  const size_t next = encodeUartPacket(block.bytes, sizeof(block.bytes), frame);
+
+  const uint32_t irqState = __get_PRIMASK();
+  __disable_irq();
+  const uint32_t uartUs = timersGetUsTick();
+  const bool queued = cueLinkReady() && stm32SerialTrySendFrame(_bt_usart_ctx, frame, next);
+  if (queued) audioTrace[block.sequence % 32] = {block.sequence, block.captureUs, uartUs};
+  if (!irqState) __enable_irq();
+  if (!queued) {
+    ++audioUartBusy;
+    return;
+  }
+  audioRead = (audioRead + 1) % 8;
+  --audioCount;
+  ++audioSent;
+  const uint32_t spacing = uartUs - audioLastWire;
+  if (audioLastWire && spacing < 50000) {
+    if (spacing < audioMinSpacing) audioMinSpacing = spacing;
+    if (spacing > audioMaxSpacing) audioMaxSpacing = spacing;
+  }
+  audioLastWire = uartUs;
+}
+#endif
 
 void bluetoothInit(uint32_t baudrate, bool enable)
 {
@@ -133,7 +630,18 @@ uint8_t bluetoothIsWriting(void)
 
 // Separate buffers exist only for maintenance; normal Trainer/Telemetry
 // retains its 64-byte TX / 256-byte RX configuration.
+#if defined(BT_BENCH_TX_DMA)
+static const auto btMaintenanceUSART = [] {
+  auto config = btUSART;
+  config.txDMA = nullptr;
+  config.txDMA_Stream = 0;
+  config.txDMA_Channel = 0;
+  return config;
+}();
+DEFINE_STM32_SERIAL_PORT(BTMaintenance, btMaintenanceUSART, 256, 64);
+#else
 DEFINE_STM32_SERIAL_PORT(BTMaintenance, btUSART, 256, 64);
+#endif
 static BluetoothUsbStats btUsbCounters = {};
 static volatile bool btUsbRom = false, btUsbRecover = false, btUsbFinish = false;
 static bool btUsbWasOpen = false, btUsbCompleting = false;

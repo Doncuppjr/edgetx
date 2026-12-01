@@ -128,6 +128,11 @@ int tas2505_init(tas2505_t* dev)
   return 0;
 }
 
+int tas2505_set_speaker_power(tas2505_t* dev, bool enabled)
+{
+  return tas2505_write_reg(dev, TAS2505_SPKAMPCTRL1, enabled ? 0x02 : 0x00);
+}
+
 // adjust this value for a volume level just above the silence
 // values is attenuation in dB, higher value - less volume
 // max value is 126

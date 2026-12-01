@@ -28,6 +28,10 @@
 #include "edgetx.h"
 #include "lua/lua_states.h"
 
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#include "bluetooth_driver.h"
+#endif
+
 #if defined(COLORLCD)
 #include "view_main.h"
 #include "startup_shutdown.h"
@@ -668,5 +672,8 @@ void perMain()
 
 #if defined(INTERNAL_GPS)
   gpsWakeup();
+#endif
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+  bluetoothHeadphonesWakeup();
 #endif
 }

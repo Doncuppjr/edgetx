@@ -30,6 +30,9 @@
 
 #include "model_audio.h"
 #include "hal/audio_driver.h"
+#if defined(UART4_POSE_AUDIO_BENCH)
+#include "bluetooth_driver.h"
+#endif
 
 extern mutex_handle_t audioMutex;
 
@@ -643,6 +646,9 @@ int ToneContext::mixBuffer(AudioBuffer * buffer, int volume, unsigned int fade)
 
 void AudioQueue::wakeup()
 {
+#if defined(UART4_POSE_AUDIO_BENCH)
+  bluetoothPcmService();
+#endif
   DEBUG_TIMER_START(debugTimerAudioConsume);
   audioConsumeCurrentBuffer();
   DEBUG_TIMER_STOP(debugTimerAudioConsume);
@@ -711,6 +717,10 @@ void AudioQueue::wakeup()
         break;
       }
 #else
+#if defined(UART4_POSE_AUDIO_BENCH)
+      static_assert(AUDIO_SAMPLE_RATE == 32000 && AUDIO_BUFFER_SIZE == 320);
+      bluetoothMirrorPcm(buffer->data, buffer->size);
+#endif
       buffersFifo.audioPushBuffer();
 #endif
     } else {

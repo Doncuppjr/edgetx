@@ -58,6 +58,12 @@ extern const etx_serial_driver_t STM32SerialDriver;
 #define REF_STM32_SERIAL_PORT(p) ((void*)& p ## _STM32Serial)
 
 // Checked FIFO access for bounded maintenance forwarding (never silently drops).
+#if defined(UART4_POSE_AUDIO_BENCH)
+bool stm32SerialTrySendFrame(void* ctx, const uint8_t* data, size_t size);
+#if defined(STM32H7)
+uint32_t stm32SerialTxDmaStarted(void* ctx);
+#endif
+#endif
 bool stm32SerialTrySendByte(void* ctx, uint8_t byte);
 uint32_t stm32SerialRxOverruns(void* ctx);
 uint32_t stm32SerialRxErrors(void* ctx);

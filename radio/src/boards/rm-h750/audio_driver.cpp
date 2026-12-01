@@ -168,6 +168,13 @@ bool audioHeadphoneDetect()
 #endif
 }
 
+#if defined(UART4_POSE_AUDIO_BENCH)
+bool audioSetInternalSpeakerPower(bool enabled)
+{
+  return tas2505_set_speaker_power(&_tas2505, enabled) >= 0;
+}
+#endif
+
 void audioSetVolume(uint8_t volume)
 {
 #if defined(KCX_BTAUDIO)

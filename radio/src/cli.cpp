@@ -2167,6 +2167,121 @@ int cliSpaceMouse(const char ** argv)
 
 #if defined(BLUETOOTH)
 #if defined(DEBUG_TRAINER_TIMING)
+#if defined(UART4_POSE_AUDIO_BENCH)
+int cliBtPose(const char ** argv)
+{
+  if (!strcmp(argv[1], "fifo0") || !strcmp(argv[1], "fifo1")) {
+    bool enable = argv[1][4] == '1';
+    cliSerialPrint("BTPOSE FIFO %d %s", int(enable), bluetoothBenchRxFifo(enable) ? "OK" : "BUSY");
+    return 0;
+  }
+  if (!strcmp(argv[1], "clear")) {
+    mixerTaskLock();
+    memset(bluetooth.poseRxTrace, 0, sizeof(bluetooth.poseRxTrace));
+    mixerTaskUnlock();
+    cliSerialPrint("BTPOSE CLEAR");
+    return 0;
+  }
+  if (!strcmp(argv[1], "dump")) {
+    uint8_t tags[256];
+    mixerTaskLock();
+    memcpy(tags, bluetooth.poseRxTrace, sizeof(tags));
+    mixerTaskUnlock();
+    for (unsigned tag = 1; tag < sizeof(tags); ++tag)
+      if (tags[tag]) cliSerialPrint("RXPOSE %u %u", tag, unsigned(tags[tag]));
+    cliSerialPrint("BTPOSE END");
+    return 0;
+  }
+  uint32_t rx[4];
+  bluetoothBenchRxDiagnostics(rx);
+  mixerTaskLock();
+  const uint32_t crc = bluetooth.trainerDiagnostics.checksumErrors;
+  const uint32_t poseCrc = bluetooth.poseCrc;
+  const uint32_t shortFrame = bluetooth.poseShort;
+  const uint32_t range = bluetooth.poseRange;
+  const uint32_t valid = bluetooth.poseDecoded;
+  mixerTaskUnlock();
+  cliSerialPrint("BTPOSE fifo=%u hwerr=%lu swdrop=%lu depth=%lu crc=%lu posecrc=%lu short=%lu range=%lu valid=%lu",
+                 unsigned(rx[3]), (unsigned long)rx[0], (unsigned long)rx[1],
+                 (unsigned long)rx[2], (unsigned long)crc, (unsigned long)poseCrc,
+                 (unsigned long)shortFrame, (unsigned long)range, (unsigned long)valid);
+  return 0;
+}
+
+int cliBtAudioTrace(const char ** argv)
+{
+  int sequence;
+  uint32_t generated, uart;
+  if (toInt(argv, 1, &sequence) <= 0 || sequence < 0 || sequence > 65535) return -1;
+  if (!bluetoothBenchAudioTrace(sequence, generated, uart)) {
+    cliSerialPrint("BTAUDIOTRACE %u missing", unsigned(sequence));
+    return 0;
+  }
+  cliSerialPrint("BTAUDIOTRACE %u %lu %lu", unsigned(sequence),
+                 (unsigned long)generated, (unsigned long)uart);
+  return 0;
+}
+int cliHeadphones(const char **argv)
+{
+  const char *op = argv[1];
+  if (!strcmp(op, "scan") || !strcmp(op, "connect") || !strcmp(op, "disconnect")) {
+    const unsigned command = !strcmp(op, "scan") ? 1 : !strcmp(op, "connect") ? 2 : 3;
+    cliSerialPrint("HEADPHONES command=%u queued=%u", command, unsigned(bluetoothHeadphonesCommand(command)));
+  } else if (!strcmp(op, "volume")) {
+    int value;
+    const bool ok = toInt(argv, 2, &value) > 0 && bluetoothHeadphonesVolume(value);
+    cliSerialPrint("HEADPHONES volume_ok=%u", unsigned(ok));
+  } else if (!strcmp(op, "test")) {
+    cliSerialPrint("HEADPHONES test_ok=%u", unsigned(bluetoothHeadphonesTestCue()));
+  } else if (!strcmp(op, "profile")) {
+    int result, slot;
+    unsigned stage;
+    bluetoothHeadphonesProfileStatus(result, stage, slot);
+    cliSerialPrint("HEADPHONES save_result=%d save_stage=%u slot=%d", result, stage, slot);
+  } else {
+    const auto s = bluetoothHeadphonesStatus();
+    cliSerialPrint("HEADPHONES flags=%u volume=%u ready=%u speaker_off=%u",
+                   s.flags, s.volume, unsigned(s.ready), unsigned(s.speakerOff));
+  }
+  return 0;
+}
+
+int cliBtAudio(const char ** argv)
+{
+  if (argv[1] && !strcmp(argv[1], "pace")) {
+    uint32_t pacing[7];
+    bluetoothBenchAudioPacing(pacing);
+    cliSerialPrint("BTPACE full=%lu stale=%lu offline=%lu busy=%lu dma=%lu min_us=%lu max_us=%lu",
+                   (unsigned long)pacing[0], (unsigned long)pacing[1],
+                   (unsigned long)pacing[2], (unsigned long)pacing[3],
+                   (unsigned long)pacing[4], (unsigned long)pacing[5],
+                   (unsigned long)pacing[6]);
+    return 0;
+  }
+  if (argv[1] && !strcmp(argv[1], "speaker")) {
+    unsigned mode;
+    bool ready, off;
+    bluetoothBenchSpeakerStatus(mode, ready, off);
+    cliSerialPrint("BTSPEAKER mode=%u ready=%u off=%u", mode, unsigned(ready), unsigned(off));
+    return 0;
+  }
+  if (argv[1] && !strcmp(argv[1], "on")) bluetoothBenchAudioEnable(BluetoothAudioMode::On);
+  else if (argv[1] && !strcmp(argv[1], "off")) bluetoothBenchAudioEnable(BluetoothAudioMode::Off);
+  else if (argv[1] && !strcmp(argv[1], "auto")) bluetoothBenchAudioEnable(BluetoothAudioMode::Auto);
+  else if (argv[1] && argv[1][0] && strcmp(argv[1], "status")) return -1;
+  mixerTaskLock();
+  const auto audio = bluetooth.trainerDiagnostics.records[6];
+  const auto pose = bluetooth.trainerDiagnostics.records[7];
+  const auto link = bluetooth.trainerDiagnostics.records[0];
+  mixerTaskUnlock();
+  cliSerialPrint("BTAUDIO baud=%lu sent=%lu drop=%lu received=%lu errors=%lu gaps=%lu pose=%lu sci_us=%lu phy=%u",
+                 (unsigned long)bluetoothBenchBaud(), (unsigned long)bluetoothBenchAudioSent(),
+                 (unsigned long)bluetoothBenchAudioDropped(), (unsigned long)audio.first,
+                 (unsigned long)audio.second, (unsigned long)pose.second,
+                 (unsigned long)pose.first, (unsigned long)link.second, unsigned(link.auxiliary));
+  return 0;
+}
+#endif
 int cliBtTime(const char ** argv)
 {
   cliSerialPrint("BTCLOCK %lu", (unsigned long)timersGetUsTick());
@@ -2438,6 +2553,12 @@ const CliCommand cliCommands[] = {
 #if defined(BLUETOOTH)
   { "bt", cliBlueTooth, "<baudrate>|<command>" },
 #if defined(DEBUG_TRAINER_TIMING)
+#if defined(UART4_POSE_AUDIO_BENCH)
+  { "btaudiotrace", cliBtAudioTrace, "sequence" },
+  { "btpose", cliBtPose, "status | fifo0 | fifo1 | clear | dump" },
+  { "headphones", cliHeadphones, "status | scan | connect | disconnect | volume PERCENT | test | profile" },
+  { "btaudio", cliBtAudio, "on | off | auto | status | speaker" },
+#endif
   { "bttime", cliBtTime, "local microsecond clock" },
   { "btlat", cliBtLat, "tagged trainer decode events" },
   { "btmix", cliBtMix, "start | stop mixer measurement" },

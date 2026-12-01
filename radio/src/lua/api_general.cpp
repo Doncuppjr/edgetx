@@ -36,6 +36,9 @@
 #include "os/task.h"
 #include "mixer_scheduler.h"
 #include "tasks/mixer_task.h"
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#include "bluetooth_driver.h"
+#endif
 #if defined(INTERNAL_GPS) && defined(PCBTX15)
 #include "gps_ubx.h"
 #include "serial.h"
@@ -71,6 +74,50 @@
 #endif
 
 #define VERSION_OSNAME "EdgeTX"
+
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+static int luaGetHeadphones(lua_State *L)
+{
+  const auto state = bluetoothHeadphonesStatus();
+  lua_newtable(L);
+  const auto flag = [&](const char *key, bool value) {
+    lua_pushboolean(L, value);
+    lua_setfield(L, -2, key);
+  };
+  flag("available", state.flags & 0x80);
+  flag("scanning", state.flags & 1);
+  flag("found", state.flags & 2);
+  flag("connecting", (state.flags & 12) == 4);
+  flag("connected", state.flags & 8);
+  flag("ready", state.ready);
+  flag("speakerOff", state.speakerOff);
+  lua_pushinteger(L, state.volume);
+  lua_setfield(L, -2, "volume");
+  if (state.flags & 2) {
+    const auto &a = state.address;
+    char address[18];
+    snprintf(address, sizeof(address), "%02X:%02X:%02X:%02X:%02X:%02X",
+             a[5], a[4], a[3], a[2], a[1], a[0]);
+    lua_pushstring(L, address);
+    lua_setfield(L, -2, "address");
+  }
+  return 1;
+}
+
+static int luaSetHeadphones(lua_State *L)
+{
+  const char *command = luaL_checkstring(L, 1);
+  bool ok = false;
+  if (!strcmp(command, "scan")) ok = bluetoothHeadphonesCommand(1);
+  else if (!strcmp(command, "connect")) ok = bluetoothHeadphonesCommand(2);
+  else if (!strcmp(command, "disconnect")) ok = bluetoothHeadphonesCommand(3);
+  else if (!strcmp(command, "volume"))
+    ok = bluetoothHeadphonesVolume(luaL_checkinteger(L, 2));
+  else if (!strcmp(command, "test")) ok = bluetoothHeadphonesTestCue();
+  lua_pushboolean(L, ok);
+  return 1;
+}
+#endif
 
 #define FIND_FIELD_DESC  0x01
 
@@ -3537,6 +3584,10 @@ LROT_BEGIN(etxlib, NULL, 0)
   LROT_FUNCENTRY( playFile, luaPlayFile )
   LROT_FUNCENTRY( playNumber, luaPlayNumber )
   LROT_FUNCENTRY( playDuration, luaPlayDuration )
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+  LROT_FUNCENTRY( getHeadphones, luaGetHeadphones )
+  LROT_FUNCENTRY( setHeadphones, luaSetHeadphones )
+#endif
   LROT_FUNCENTRY( playTone, luaPlayTone )
   LROT_FUNCENTRY( playHaptic, luaPlayHaptic )
   LROT_FUNCENTRY( flushAudio, luaFlushAudio )

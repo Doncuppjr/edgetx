@@ -484,6 +484,9 @@ bool stm32_usart_init(const stm32_usart_t* usart, const etx_serial_init* params)
 
 
   LL_USART_Init(usart->USARTx, &usartInit);
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(STM32H7)
+  if (usart->USARTx == UART4 && usart->txDMA) LL_USART_EnableFIFO(usart->USARTx);
+#endif
   LL_USART_Enable(usart->USARTx);
 
   if (params->direction & ETX_Dir_TX) {

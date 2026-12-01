@@ -31,7 +31,39 @@
 #else
 #define BLUETOOTH_FACTORY_BAUDRATE      57600
 #endif
+#if defined(UART4_POSE_AUDIO_BENCH)
+#define BT_TX_FIFO_SIZE    2048
+void bluetoothPcmService();
+bool bluetoothBenchAudioTrace(uint16_t sequence, uint32_t &captureUs, uint32_t &uartUs);
+void bluetoothMirrorPcm(const int16_t* samples, uint16_t count);
+enum class BluetoothAudioMode { Off, On, Auto };
+
+void bluetoothBenchAudioEnable(BluetoothAudioMode mode);
+void bluetoothBenchAudioReceiverReady(bool ready);
+void bluetoothBenchSpeakerStatus(unsigned &mode, bool &ready, bool &off);
+struct HeadphonesStatus {
+  uint8_t flags;
+  uint8_t address[6];
+  uint8_t addressType;
+  uint8_t volume;
+  bool ready;
+  bool speakerOff;
+};
+HeadphonesStatus bluetoothHeadphonesStatus();
+void bluetoothHeadphonesWakeup();
+void bluetoothHeadphonesProfileStatus(int& result, unsigned& stage, int& slot);
+bool bluetoothHeadphonesCommand(unsigned command);
+bool bluetoothHeadphonesVolume(unsigned volume);
+bool bluetoothHeadphonesTestCue();
+uint32_t bluetoothBenchAudioSent();
+uint32_t bluetoothBenchAudioDropped();
+void bluetoothBenchRxDiagnostics(uint32_t (&values)[4]);
+bool bluetoothBenchRxFifo(bool enabled);
+void bluetoothBenchAudioPacing(uint32_t (&result)[7]);
+uint32_t bluetoothBenchBaud();
+#else
 #define BT_TX_FIFO_SIZE    64
+#endif
 #define BT_RX_FIFO_SIZE    256
 
 void bluetoothInit(uint32_t baudrate, bool enable);

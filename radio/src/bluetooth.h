@@ -92,7 +92,11 @@ struct TrainerDiagnostics {
       uint8_t auxiliary;
       bool received;
     };
+#if defined(UART4_POSE_AUDIO_BENCH)
+    static constexpr unsigned RECORD_COUNT = 9;
+#else
     static constexpr unsigned RECORD_COUNT = 6;
+#endif
     Record records[RECORD_COUNT] = {};
     uint32_t frames = 0;
     uint32_t checksumErrors = 0;
@@ -111,6 +115,13 @@ class Bluetooth
       uint32_t mixerWaitPlusOneUs;
     };
     LatEvent latRing[LAT_RING_SIZE] = {};
+#if defined(UART4_POSE_AUDIO_BENCH)
+    uint32_t poseShort = 0;
+    uint32_t poseRange = 0;
+    uint32_t poseCrc = 0;
+    uint32_t poseDecoded = 0;
+    uint8_t poseRxTrace[256] = {};
+#endif
     volatile uint32_t latWriteCount = 0;
     static constexpr uint32_t MIXER_BIN_WIDTH_US = 10;
     static constexpr uint32_t MIXER_BIN_COUNT = 512;
@@ -167,6 +178,11 @@ class Bluetooth
     uint8_t read(uint8_t * data, uint8_t size, uint32_t timeout=1000/*ms*/);
     void appendTrainerByte(uint8_t data);
     void processTrainerFrame(const uint8_t * buffer);
+    void recordTrainerFrame();
+#if defined(UART4_POSE_AUDIO_BENCH)
+    void processPoseFrame(const uint8_t* buffer);
+    bool benchBaudAttempt = false;
+#endif
     void processTrainerByte(uint8_t data);
     void sendTrainer();
     void receiveTrainer();

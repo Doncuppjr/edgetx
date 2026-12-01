@@ -40,7 +40,7 @@ DMA2
 Stream0:  ADC_EXT_DMA_STREAM (do not move)
 Stream1:  AUX_SERIAL_DMA_TX_STREAM
 Stream2:  AUX_SERIAL_DMA_RX_STREAM
-Stream3:  EXTMODULE_TIMER_DMA_STREAM
+Stream3:  UART4 bench TX when enabled
 Stream4:  ADC_DMA_STREAM (do not move)
 Stream5:  EXTMODULE_USART_RX_DMA_STREAM
 Stream6:  EXTMODULE_USART_TX_DMA_STREAM
@@ -295,6 +295,11 @@ SAI1_Block_A: PDM_CLOCK (1 MHz bit-clock output on SAI1_CK1 / PE5, !FLYSKY_GIMBA
 #define BT_TX_GPIO                          GPIO_PIN(GPIOB, 9)
 #define BT_RX_GPIO                          GPIO_PIN(GPIOB, 8)
 #define BT_EN_GPIO                          GPIO_PIN(GPIOH, 11)
+#if defined(UART4_POSE_AUDIO_BENCH)
+#define BT_BENCH_TX_DMA                     DMA2
+#define BT_BENCH_TX_DMA_STREAM              LL_DMA_STREAM_3
+#define BT_BENCH_TX_DMA_REQUEST             LL_DMAMUX1_REQ_UART4_TX
+#endif
 #elif defined(KCX_BTAUDIO)
 #define BTAUDIO_LINKED_GPIO                 GPIO_PIN(GPIOH, 11)
 #define BTAUDIO_CONNECT_GPIO                GPIO_PIN(GPIOB, 9)
