@@ -318,6 +318,15 @@ FRESULT f_open(FIL* fil, const TCHAR* name, BYTE flag)
   }
 }
 
+FRESULT f_sync(FIL* fil)
+{
+  if (!fil || !fil->obj.fs) return FR_INVALID_OBJECT;
+  auto* sf = reinterpret_cast<_simu_FIL*>(fil->obj.fs);
+  if (!sf->stream || !sf->stream->is_open()) return FR_INVALID_OBJECT;
+  sf->stream->flush();
+  return sf->stream->good() ? FR_OK : FR_DISK_ERR;
+}
+
 FRESULT f_close(FIL* fil)
 {
   if (fil && fil->obj.fs) {
