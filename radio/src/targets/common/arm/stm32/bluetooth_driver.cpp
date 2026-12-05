@@ -341,6 +341,34 @@ static size_t encodeUartPacket(const uint8_t* packet, size_t size, uint8_t* fram
   return next;
 }
 
+#if defined(ANCHOR_LC3_BENCH)
+// Bench transport. One ordered stereo block fits in one BLE data PDU.
+bool bluetoothSendLc3(const uint8_t* stereo)
+{
+  static uint16_t sequence;
+  const uint16_t seq = ++sequence;
+  if (!audioReceiverReady(timersGetMsTick())) return false;
+  uint8_t packet[125] = {5, uint8_t(seq), uint8_t(seq >> 8)};
+  memcpy(packet + 3, stereo, 120);
+  unsigned sum = 0, accumulated = 0;
+  for (unsigned i = 0; i < sizeof(packet) - 2; ++i) {
+    sum += packet[i];
+    accumulated += sum;
+  }
+  packet[123] = sum % 255;
+  packet[124] = accumulated % 255;
+  uint8_t frame[sizeof(packet) + 4];
+  const size_t length = encodeUartPacket(packet, sizeof(packet), frame);
+  const uint32_t irqState = __get_PRIMASK();
+  __disable_irq();
+  const bool sent = _bt_usart_ctx && !btMaintenance &&
+                    stm32SerialTrySendFrame(_bt_usart_ctx, frame, length);
+  if (!irqState) __enable_irq();
+  return sent;
+}
+
+#endif
+
 static void sendHeadphoneCommand()
 {
   const unsigned command = pendingHeadphoneCommand;

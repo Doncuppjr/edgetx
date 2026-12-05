@@ -140,6 +140,7 @@ jobs:
             artifact: tx15-anchor-headphones
           - target: tx16smk3
             artifact: tx16smk3-anchor-bluetooth
+            options: -DANCHOR_LC3_BENCH=ON -DDEBUG_TRAINER_TIMING=ON
     container:
       image: ghcr.io/edgetx/edgetx-dev:latest
       volumes:
@@ -152,7 +153,7 @@ jobs:
         env:
           FLAVOR: ${{ matrix.target }}
           CMAKE_BUILD_PARALLEL_LEVEL: 4
-          EXTRA_OPTIONS: -DBLUETOOTH=ON -DINTERNAL_GPS=ON -DUART4_POSE_AUDIO_BENCH=ON
+          EXTRA_OPTIONS: -DBLUETOOTH=ON -DINTERNAL_GPS=ON -DUART4_POSE_AUDIO_BENCH=ON ${{ matrix.options }}
         run: ./tools/build-gh.sh
       - name: Package firmware and GPS tool
         env:

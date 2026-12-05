@@ -49,6 +49,9 @@
 #include "tasks/mixer_task.h"
 
 #include "cli.h"
+#if defined(ANCHOR_LC3_BENCH)
+#include <atomic>
+#endif
 
 #include <ctype.h>
 #include <malloc.h>
@@ -2208,6 +2211,95 @@ int cliBtPose(const char ** argv)
   return 0;
 }
 
+#if defined(ANCHOR_LC3_BENCH)
+#include "targets/tx16smk3/lc3/bench-frames.inc"
+
+extern bool bluetoothSendLc3(const uint8_t* stereo);
+static constexpr unsigned CodecFrameUs = 7500;
+static constexpr unsigned CodecFrameCount = sizeof(stereoLc3Frames) / sizeof(stereoLc3Frames[0]);
+static task_handle_t codecTask;
+static constexpr unsigned codecStackWords = 512;
+static TASK_DEFINE_STACK(codecStack, codecStackWords);
+
+// 0 idle, 1 baseline, 2 streaming, 3 stop requested.
+static std::atomic<unsigned> codecMode{0};
+struct CodecStreamStats {
+  uint32_t slots, missed, skipped, maxWork, maxResponse, maxRelease, sent, txDrop;
+};
+static CodecStreamStats codecStats;
+
+static void codecStreamTask()
+{
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    const unsigned mode = codecMode.load();
+    if (mode == 0) continue;
+    codecStats = {};
+    const uint32_t period = (SystemCoreClock / 1000000u) * CodecFrameUs;
+    uint32_t release = DWT->CYCCNT + period;
+    while (codecMode.load() == mode) {
+      const int32_t lateness = int32_t(DWT->CYCCNT - release);
+      if (lateness < 0) {
+        vTaskDelay(1);
+        continue;
+      }
+      const uint32_t lag = uint32_t(lateness);
+      const uint32_t skipped = lag / period;
+      if (skipped) {
+        codecStats.slots += skipped;
+        codecStats.missed += skipped;
+        codecStats.skipped += skipped;
+        release += skipped * period;
+      }
+      const uint32_t start = DWT->CYCCNT;
+      if (mode == 2) {
+        if (bluetoothSendLc3(stereoLc3Frames[codecStats.slots % CodecFrameCount])) ++codecStats.sent;
+        else ++codecStats.txDrop;
+      }
+      const uint32_t finish = DWT->CYCCNT;
+      const uint32_t response = finish - release;
+      codecStats.maxWork = std::max(codecStats.maxWork, finish - start);
+      codecStats.maxResponse = std::max(codecStats.maxResponse, response);
+      codecStats.maxRelease = std::max(codecStats.maxRelease, start - release);
+      if (response >= period) ++codecStats.missed;
+      ++codecStats.slots;
+      release += period;
+    }
+    codecMode.store(0);
+  }
+}
+
+static int cliCodecStream(const char **argv)
+{
+  const char *arg = argv[1];
+  if (arg && !strcmp(arg, "stop")) {
+    if (codecMode.load() != 0) {
+      codecMode.store(3);
+      while (codecMode.load() != 0) vTaskDelay(1);
+    }
+    cliSerialPrint("CODECSTREAM slots=%lu encoded=0 missed=%lu skipped=%lu errors=0 sent=%lu txdrop=%lu",
+        (unsigned long)codecStats.slots, (unsigned long)codecStats.missed,
+        (unsigned long)codecStats.skipped, (unsigned long)codecStats.sent,
+        (unsigned long)codecStats.txDrop);
+    cliSerialPrint("CODECDEADLINE hz=%lu work=%lu response=%lu release=%lu",
+        (unsigned long)SystemCoreClock, (unsigned long)codecStats.maxWork,
+        (unsigned long)codecStats.maxResponse, (unsigned long)codecStats.maxRelease);
+    return 0;
+  }
+  if (!arg || (strcmp(arg, "off") && strcmp(arg, "on")) || codecMode.load() != 0) return -1;
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+  if (!codecTask._rtos_handle)
+    task_create(&codecTask, codecStreamTask, "LC3", codecStack, codecStackWords, AUDIO_TASK_PRIO);
+  const unsigned mode = !strcmp(arg, "on") ? 2 : 1;
+  codecMode.store(mode);
+  xTaskNotifyGive(codecTask._rtos_handle);
+  cliSerialPrint("CODECSTREAM START %s", arg);
+  return 0;
+}
+
+#endif
+
 int cliBtAudioTrace(const char ** argv)
 {
   int sequence;
@@ -2554,6 +2646,9 @@ const CliCommand cliCommands[] = {
   { "bt", cliBlueTooth, "<baudrate>|<command>" },
 #if defined(DEBUG_TRAINER_TIMING)
 #if defined(UART4_POSE_AUDIO_BENCH)
+#if defined(ANCHOR_LC3_BENCH)
+  { "codecstream", cliCodecStream, "off | on | stop" },
+#endif
   { "btaudiotrace", cliBtAudioTrace, "sequence" },
   { "btpose", cliBtPose, "status | fifo0 | fifo1 | clear | dump" },
   { "headphones", cliHeadphones, "status | scan | connect | disconnect | volume PERCENT | test | profile" },

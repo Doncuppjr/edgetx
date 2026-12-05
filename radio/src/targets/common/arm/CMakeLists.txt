@@ -34,6 +34,14 @@ if(DEBUG_TRAINER_TIMING)
   add_definitions(-DDEBUG_TRAINER_TIMING)
 endif()
 
+option(ANCHOR_LC3_BENCH "Enable the TX16S Mk3 Anchor LC3 transport benchmark" OFF)
+if(ANCHOR_LC3_BENCH AND NOT NATIVE_BUILD)
+  if(NOT PCB STREQUAL "TX16SMK3" OR NOT BLUETOOTH OR NOT UART4_POSE_AUDIO_BENCH OR NOT DEBUG_TRAINER_TIMING OR NOT CLI)
+    message(FATAL_ERROR "ANCHOR_LC3_BENCH requires TX16SMK3 with Bluetooth, Anchor AUX support, CLI and trainer timing")
+  endif()
+  add_definitions(-DANCHOR_LC3_BENCH)
+endif()
+
 if(INTERNAL_MODULES)
   # option to select the default internal module
   #set(DEFAULT_INTERNAL_MODULE NONE CACHE STRING "Default internal module")
