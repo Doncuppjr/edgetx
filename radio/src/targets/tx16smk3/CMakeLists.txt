@@ -36,7 +36,7 @@ set(INTERNAL_GPS_BAUDRATE "9600" CACHE STRING "Baud rate for internal GPS")
 
 # BT and serial gimbal share same UART
 if(BLUETOOTH)
-  set(AUX2_SERIAL OFF)
+  set(AUX2_SERIAL ${UART4_POSE_AUDIO_BENCH})
   set(KCX_BTAUDIO OFF)
 elseif(KCX_BTAUDIO)
   set(AUX2_SERIAL OFF)

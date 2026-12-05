@@ -292,7 +292,12 @@ USART6: INTMODULE_USART
 #define AUX2_SERIAL_DMA_RX_STREAM           LL_DMA_STREAM_6
 #define AUX2_SERIAL_DMA_RX_CHANNEL          LL_DMAMUX1_REQ_USART3_RX
 #define AUX2_SERIAL_PWR_GPIO                GPIO_PIN(GPIOC, 13) // PC.13
-#elif defined(KCX_BTAUDIO)
+#if defined(UART4_POSE_AUDIO_BENCH)
+#define AUX2_SERIAL_EN_GPIO                 GPIO_PIN(GPIOE, 6)  // PE.06, active low
+#endif
+#endif
+
+#if defined(KCX_BTAUDIO)
 #define BTAUDIO_POWER_GPIO                  GPIO_PIN(GPIOC, 13)
 #define BTAUDIO_LINKED_GPIO                 GPIO_PIN(GPIOB, 11)
 #define BTAUDIO_CONNECT_GPIO                GPIO_PIN(GPIOB, 10)
@@ -301,8 +306,14 @@ USART6: INTMODULE_USART
 #define BT_USART_IRQn                       USART3_IRQn
 #define BT_TX_GPIO                          GPIO_PIN(GPIOB, 10) // PB.10
 #define BT_RX_GPIO                          GPIO_PIN(GPIOB, 11) // PB.11
+#if defined(UART4_POSE_AUDIO_BENCH)
+#define BT_BENCH_TX_DMA                     AUX2_SERIAL_DMA_TX
+#define BT_BENCH_TX_DMA_STREAM              AUX2_SERIAL_DMA_TX_STREAM
+#define BT_BENCH_TX_DMA_REQUEST             AUX2_SERIAL_DMA_TX_CHANNEL
+#else
 #define BT_EN_GPIO                          GPIO_PIN(GPIOE, 6)  // PE.06
 #define BT_PWR_GPIO                         GPIO_PIN(GPIOC, 13) // PC.13
+#endif
 #endif
 
 #endif // _HAL_H_

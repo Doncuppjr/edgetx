@@ -168,6 +168,68 @@ struct SerialPortState
 
 static SerialPortState serialPortStates[MAX_SERIAL_PORTS];
 
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(BOOT)
+static int activeBluetoothPort = -1;
+
+int serialBluetoothPort()
+{
+  return activeBluetoothPort;
+}
+
+bool serialBluetoothPortAvailable(uint8_t port_nr)
+{
+  return (port_nr == SP_AUX1 || port_nr == SP_AUX2 || port_nr == SP_AUX3) &&
+         serialGetPort(port_nr);
+}
+
+static int configuredBluetoothPort()
+{
+  for (uint8_t port_nr = 0; port_nr < MAX_SERIAL_PORTS; ++port_nr) {
+    if (serialBluetoothPortAvailable(port_nr) && serialGetMode(port_nr) == UART_MODE_BLUETOOTH)
+      return port_nr;
+  }
+  return -1;
+}
+
+bool serialBluetoothRoutingPending()
+{
+  return configuredBluetoothPort() != activeBluetoothPort;
+}
+
+void serialConfigureAuxMode(uint8_t port_nr, int mode)
+{
+  const bool wasPending = serialBluetoothRoutingPending();
+  if (mode == UART_MODE_BLUETOOTH) {
+    if (!serialBluetoothPortAvailable(port_nr)) return;
+    for (uint8_t other = 0; other < MAX_SERIAL_PORTS; ++other) {
+      if (other != port_nr && serialGetMode(other) == UART_MODE_BLUETOOTH)
+        serialSetMode(other, UART_MODE_NONE);
+    }
+  }
+  serialSetMode(port_nr, mode);
+
+  // Hardware ownership is established before the mixer task starts. Keep
+  // every AUX driver on its existing port while a different route is staged.
+  if (port_nr == SP_VCP) {
+    serialInit(port_nr, mode);
+  } else if (!serialBluetoothRoutingPending()) {
+    if (!wasPending) {
+      serialInit(port_nr, mode);
+      return;
+    }
+    bool changed[MAX_SERIAL_PORTS] = {};
+    for (uint8_t aux = 0; aux < MAX_SERIAL_PORTS; ++aux) {
+      if (aux == SP_VCP || aux == activeBluetoothPort) continue;
+      changed[aux] = serialPortStates[aux].mode != serialGetMode(aux);
+      if (changed[aux]) serialStop(aux);
+    }
+    for (uint8_t aux = 0; aux < MAX_SERIAL_PORTS; ++aux) {
+      if (changed[aux]) serialInit(aux, serialGetMode(aux));
+    }
+  }
+}
+#endif
+
 static SerialPortState* getSerialPortState(uint8_t port_nr)
 {
   if (port_nr >= MAX_SERIAL_PORTS) return nullptr;
@@ -376,6 +438,9 @@ static void serialSetPowerState(uint8_t port_nr)
 {
     const etx_serial_port_t* port = serialGetPort(port_nr);
     if (!port) return;
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(BOOT)
+    if (port_nr == activeBluetoothPort) return;
+#endif
 
     if (port->set_pwr) {
       port->set_pwr(getSerialPower(port_nr));
@@ -419,7 +484,7 @@ void serialSetBaudrate(uint8_t port_nr, uint32_t baudrate)
   port->uart->setBaudrate(state->usart_ctx, baudrate);
 }
 
-int serialGetModePort(int mode)
+int serialGetConfiguredModePort(int mode)
 {
   for (int p = 0; p < MAX_SERIAL_PORTS; p++) {
     if (serialGetMode(p) == mode) return p;
@@ -427,8 +492,25 @@ int serialGetModePort(int mode)
   return -1;  
 }
 
+int serialGetModePort(int mode)
+{
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(BOOT)
+  if (serialBluetoothRoutingPending()) {
+    for (uint8_t p = 0; p < MAX_SERIAL_PORTS; ++p) {
+      if (p == activeBluetoothPort && mode == UART_MODE_BLUETOOTH) return p;
+      if (serialPortStates[p].port && serialPortStates[p].mode == mode) return p;
+    }
+    return -1;
+  }
+#endif
+  return serialGetConfiguredModePort(mode);
+}
+
 void serialInit(uint8_t port_nr, int mode)
 {
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(BOOT)
+  if (port_nr == activeBluetoothPort || mode == UART_MODE_BLUETOOTH) return;
+#endif
   auto state = getSerialPortState(port_nr);
   if (!state) return;
 
@@ -532,9 +614,35 @@ bool serialGetPortCtx(uint8_t port_nr, void** ctx,
 
 void initSerialPorts()
 {
-  for (uint8_t port_nr = 0; port_nr < MAX_AUX_SERIAL; port_nr++) {
-    auto mode = getSerialPortMode(port_nr);
-    serialInit(port_nr, mode);
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(BOOT)
+  if (!g_eeGeneral.auxBluetoothConfigured) {
+#if defined(PCBTX15)
+    // Earlier TX15 builds stored AUX3 Bluetooth assignment as an opt-out bit.
+    constexpr auto defaultPort = SP_AUX3;
+    const bool useDefaultPort = !g_eeGeneral.uart4Unused;
+#else
+    constexpr auto defaultPort = SP_AUX2;
+    const bool useDefaultPort = true;
+#endif
+    if (useDefaultPort && configuredBluetoothPort() < 0 &&
+        serialGetMode(defaultPort) == UART_MODE_NONE)
+      serialSetMode(defaultPort, UART_MODE_BLUETOOTH);
+    g_eeGeneral.auxBluetoothConfigured = 1;
+    storageDirty(EE_GENERAL);
+  }
+  activeBluetoothPort = configuredBluetoothPort();
+#if defined(PCBTX16SMK3)
+  // The native connector can be powered down independently of its UART.
+  if (activeBluetoothPort >= 0) {
+    const auto port = serialGetPort(activeBluetoothPort);
+    if (port->set_enable) port->set_enable(0);
+    if (port->set_pwr) port->set_pwr(0);
+  }
+#endif
+#endif
+  for (uint8_t port_nr = 0; port_nr < MAX_SERIAL_PORTS; ++port_nr) {
+    if (port_nr == SP_VCP) continue;
+    serialInit(port_nr, getSerialPortMode(port_nr));
   }
 }
 

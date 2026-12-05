@@ -29,6 +29,13 @@
 #include "static.h"
 #include "textedit.h"
 
+#if defined(UART4_POSE_AUDIO_BENCH)
+#include "../model/trainer_bluetooth.h"
+#include "page.h"
+#include "slider.h"
+#include "targets/common/arm/stm32/bluetooth_driver.h"
+#endif
+
 #define SET_DIRTY() storageDirty(EE_GENERAL)
 
 static const lv_coord_t col_dsc[] = {LV_GRID_FR(1), LV_GRID_FR(3),
@@ -131,14 +138,29 @@ BluetoothConfigWindow::BluetoothConfigWindow(Window* parent, FlexGridLayout& gri
   lv_obj_set_style_grid_cell_x_align(box->getLvObj(), LV_GRID_ALIGN_STRETCH, 0);
   lv_obj_set_style_flex_cross_place(box->getLvObj(), LV_FLEX_ALIGN_CENTER, 0);
 
-  new Choice(
-      box, rect_t{}, STR_BLUETOOTH_MODES, BLUETOOTH_OFF, BLUETOOTH_TRAINER,
-      GET_DEFAULT(g_eeGeneral.bluetoothMode), [=](int value) {
-        g_eeGeneral.bluetoothMode = value;
-        settingsBtn->show(g_eeGeneral.bluetoothMode != BLUETOOTH_OFF);
-        otaBtn->show(g_eeGeneral.bluetoothMode != BLUETOOTH_OFF);
-        nameEdit->show(g_eeGeneral.bluetoothMode != BLUETOOTH_OFF);
+  auto setMode = [this](int value) {
+    g_eeGeneral.bluetoothMode = value;
+    settingsBtn->show(value != BLUETOOTH_OFF);
+    otaBtn->show(value != BLUETOOTH_OFF);
+    nameEdit->show(value != BLUETOOTH_OFF);
+    SET_DIRTY();
+  };
+#if defined(UART4_POSE_AUDIO_BENCH)
+  new Choice(box, rect_t{}, std::vector<std::string>{
+      "Off", "Telemetry", "Auto (trainer / tracker)", "Trainer", "Head tracker"},
+      0, 4, [] {
+        if (g_eeGeneral.bluetoothMode != BLUETOOTH_TRAINER)
+          return int(g_eeGeneral.bluetoothMode);
+        const auto input = g_eeGeneral.bluetoothInput;
+        return input <= BT_INPUT_TRACKER ? 2 + int(input) : 2;
+      }, [setMode](int value) {
+        if (value >= 2) g_eeGeneral.bluetoothInput = value - 2;
+        setMode(value >= 2 ? int(BLUETOOTH_TRAINER) : value);
       });
+#else
+  new Choice(box, rect_t{}, STR_BLUETOOTH_MODES, BLUETOOTH_OFF, BLUETOOTH_TRAINER,
+             GET_DEFAULT(g_eeGeneral.bluetoothMode), setMode);
+#endif
 
   settingsBtn =
       new TextButton(box, rect_t{}, LV_SYMBOL_SETTINGS, [=]() -> uint8_t {
@@ -196,3 +218,171 @@ BluetoothConfigWindow::BluetoothConfigWindow(Window* parent, FlexGridLayout& gri
                     LEN_BLUETOOTH_NAME);
   nameEdit->show(g_eeGeneral.bluetoothMode != BLUETOOTH_OFF);
 }
+
+#if defined(UART4_POSE_AUDIO_BENCH)
+class BluetoothTool : public Page
+{
+ public:
+  BluetoothTool() :
+      Page(ICON_RADIO_TOOLS),
+      module(preparePage(), grid)
+  {
+    auto baudRow = body->newLine(grid);
+    new StaticText(baudRow, rect_t{}, "UART baud");
+    new Choice(baudRow, rect_t{}, std::vector<std::string>{
+        "1 M (115200 fallback)", "115200"},
+        BT_BAUD_AUTO, BT_BAUD_115200, [] {
+          return g_eeGeneral.bluetoothBaudrate == BT_BAUD_115200 ?
+              BT_BAUD_115200 : BT_BAUD_AUTO;
+        }, [](int baud) {
+          g_eeGeneral.bluetoothBaudrate = baud;
+          SET_DIRTY();
+        });
+    new DynamicText(body, rect_t{}, []() -> std::string {
+      if (serialBluetoothRoutingPending()) return "Restart the radio to apply AUX routing";
+      const auto port = serialBluetoothPort();
+      if (port < 0) return "Assign Bluetooth module to an AUX port in Hardware";
+      const std::string prefix = std::string(serialGetPort(port)->name) + "  |  ";
+#if !defined(SIMU)
+      const auto baud = bluetoothBenchBaud();
+      if (bluetooth.state >= BLUETOOTH_STATE_IDLE && baud)
+        return prefix + std::to_string(baud) + " baud";
+#endif
+      return prefix + (g_eeGeneral.bluetoothMode == BLUETOOTH_OFF ?
+          "Bluetooth off" : "Waiting for module");
+    });
+
+    new Subtitle(body, "Trainer / head tracker");
+    new DynamicText(body, rect_t{}, []() -> std::string {
+      if (g_eeGeneral.bluetoothMode != BLUETOOTH_TRAINER)
+        return "Select a trainer or tracker mode above";
+      if (!IS_BLUETOOTH_TRAINER())
+        return "Select a Bluetooth trainer mode in Model Setup";
+      return g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH ?
+          "Current model: Bluetooth master" : "Current model: Bluetooth slave";
+    });
+    tracker = new BluetoothTrainerWindow(body);
+    tracker->setMaster(g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH);
+    tracker->refresh();
+
+    headphonesHeading = new Subtitle(body, "Headphones");
+    audioStatus = new StaticText(body, rect_t{}, "");
+    feedback = new StaticText(body, rect_t{}, "");
+    auto buttons = new Window(body, rect_t{});
+    buttons->setFlexLayout(LV_FLEX_FLOW_ROW_WRAP, PAD_SMALL);
+#if !defined(SIMU)
+    scan = new TextButton(buttons, rect_t{}, "Scan", [this]() {
+      report(bluetoothHeadphonesCommand(1));
+      return 0;
+    });
+    connect = new TextButton(buttons, rect_t{}, "Connect", [this]() {
+      const auto state = bluetoothHeadphonesStatus();
+      report(bluetoothHeadphonesCommand(state.flags & 13 ? 3 : 2));
+      return 0;
+    });
+    test = new TextButton(buttons, rect_t{}, "Play test cue", [this]() {
+      report(bluetoothHeadphonesTestCue());
+      return 0;
+    });
+    auto volume = body->newLine(grid);
+    new DynamicText(volume, rect_t{}, [] {
+      return "Volume " + std::to_string(bluetoothHeadphonesStatus().volume) + "%";
+    });
+    volumeSlider = new Slider(volume, lv_pct(65), 0, 100,
+        [] { return bluetoothHeadphonesStatus().volume; },
+        [this](int value) { report(bluetoothHeadphonesVolume(value)); });
+#endif
+    refresh();
+  }
+
+  void checkEvents() override
+  {
+    Page::checkEvents();
+    refresh();
+  }
+
+ private:
+  FlexGridLayout grid{col_dsc, row_dsc, PAD_TINY};
+  BluetoothConfigWindow module;
+  BluetoothTrainerWindow* tracker = nullptr;
+  StaticText* headphonesHeading = nullptr;
+  StaticText* audioStatus = nullptr;
+  StaticText* feedback = nullptr;
+#if !defined(SIMU)
+  TextButton* scan = nullptr;
+  TextButton* connect = nullptr;
+  TextButton* test = nullptr;
+  Slider* volumeSlider = nullptr;
+
+  void report(bool accepted)
+  {
+    feedback->setText(accepted ? "" : "Request unavailable. Try again.");
+  }
+#endif
+
+  Window* preparePage()
+  {
+    header->setTitle(STR_MENUTOOLS);
+    header->setTitle2(STR_BLUETOOTH);
+    body->setFlexLayout(LV_FLEX_FLOW_COLUMN, PAD_SMALL);
+    body->padBottom(PAD_LARGE);
+    new TextButton(body, rect_t{}, "Headphones", [this]() {
+      lv_obj_scroll_to_view(headphonesHeading->getLvObj(), LV_ANIM_OFF);
+      return 0;
+    });
+    new Subtitle(body, "Module");
+    return body;
+  }
+
+  void refresh()
+  {
+    tracker->show(serialBluetoothPort() >= 0 &&
+                  g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
+                  IS_BLUETOOTH_TRAINER());
+#if !defined(SIMU)
+    const auto state = bluetoothHeadphonesStatus();
+    const bool available = state.flags & 0x80;
+    const bool connecting = (state.flags & 12) == 4;
+    const bool connected = state.flags & 8;
+    const bool found = state.flags & 2;
+    const bool scanning = state.flags & 1;
+    scan->enable(available && !scanning && !connecting);
+    connect->setText(connecting || scanning ? "Cancel" :
+                     connected ? "Disconnect" : "Connect");
+    connect->enable(available && (connecting || scanning || connected || found));
+    test->enable(available && state.ready);
+    volumeSlider->enable(available);
+    const char* unavailable = "Connect a tracker or trainer to check Anchor audio";
+    if (serialBluetoothPort() < 0) unavailable = "Assign an AUX port to Bluetooth";
+    else if (g_eeGeneral.bluetoothMode == BLUETOOTH_OFF) unavailable = "Bluetooth is off";
+    else if (bluetooth.state == BLUETOOTH_STATE_CONNECTED) {
+      unavailable = bluetoothBenchBaud() == 1000000 ?
+          "Connected module has not reported audio support" : "Anchor audio requires 1 Mbaud";
+    }
+    const char* message = !available ? unavailable :
+        state.ready ? "Remote audio ready" : connected ? "Waiting for receiver" :
+        connecting ? "Connecting..." : scanning ? "Scanning..." :
+        found ? "Receiver found" : "No receiver connected";
+    char line[112];
+    if (found) {
+      const auto& a = state.address;
+      snprintf(line, sizeof(line),
+               "%s  %02X:%02X:%02X:%02X:%02X:%02X  |  Internal speaker %s",
+               message, a[5], a[4], a[3], a[2], a[1], a[0],
+               state.speakerOff ? "off" : "on");
+    } else {
+      snprintf(line, sizeof(line), "%s  |  Internal speaker %s", message,
+               state.speakerOff ? "off" : "on");
+    }
+    audioStatus->setText(line);
+#else
+    audioStatus->setText("Anchor audio requires a radio");
+#endif
+  }
+};
+
+void openBluetoothTool()
+{
+  new BluetoothTool();
+}
+#endif

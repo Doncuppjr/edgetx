@@ -541,6 +541,9 @@ bool checkSwitchAvailable(int swtch, uint32_t swtchTypes)
 
 bool isSerialModeAvailable(uint8_t port_nr, int mode)
 {
+#if defined(UART4_POSE_AUDIO_BENCH)
+  if (mode == UART_MODE_BLUETOOTH) return serialBluetoothPortAvailable(port_nr);
+#endif
 #if defined(USB_SERIAL)
   // Do not list OFF on VCP if internal RF module is set to CROSSFIRE to allow pass-through flashing
   if (port_nr == SP_VCP && mode == UART_MODE_NONE && isInternalModuleCrossfire())
@@ -606,7 +609,7 @@ bool isSerialModeAvailable(uint8_t port_nr, int mode)
     return false;
 #endif
 
-  auto p = serialGetModePort(mode);
+  auto p = serialGetConfiguredModePort(mode);
   if (p >= 0 && p != port_nr) return false;
   return true;
 }

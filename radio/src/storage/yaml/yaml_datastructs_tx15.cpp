@@ -499,7 +499,10 @@ static const struct YamlNode struct_RadioData[] = {
   YAML_PADDING( 2 ),
   YAML_UNSIGNED( "statusLedDim", 8 ),
   YAML_SIGNED_CUST( "statusLedSrc", 10, r_mixSrcRawEx, w_mixSrcRawEx ),
-  YAML_PADDING( 6 ),
+  YAML_UNSIGNED( "uart4Unused", 1 ),
+  YAML_UNSIGNED( "bluetoothInput", 2 ),
+  YAML_UNSIGNED( "auxBluetoothConfigured", 1 ),
+  YAML_PADDING( 2 ),
   YAML_ARRAY("keyShortcuts", 8, 6, struct_KeyShortcut, NULL),
   YAML_ARRAY("qmFavorites", 8, 12, struct_QMFavorite, NULL),
   YAML_END

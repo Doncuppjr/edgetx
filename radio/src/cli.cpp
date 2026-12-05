@@ -2081,13 +2081,13 @@ int cliGps(const char ** argv)
     cliSerialPrint("UBX version=%s", gpsData.ubxVersion[0] ? gpsData.ubxVersion : "not received");
     if (gpsGetProtocol() == GPS_PROTOCOL_UBX && navFresh)
       cliSerialPrint("UBX NAV-PVT interval=%lu ms", (unsigned long)gpsData.ubxPvtIntervalMs);
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
     cliSerialPrint("GPS baud change=%s receiver=%lu", gpsBaudStatus(),
                    (unsigned long)gpsData.ubxUartBaud);
     cliSerialPrint("GPS profile=%s", gpsUbxProfileStatus());
 #endif
   }
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
   else if (!strcmp(argv[1], "baud")) {
     int baud = 0;
     if (argv[2] && toInt(argv, 2, &baud) > 0 && gpsRequestBaud(baud))
@@ -2542,7 +2542,7 @@ const CliCommand cliCommands[] = {
 #endif
 #if defined(INTERNAL_GPS)
   { "gps", cliGps, "status|rate <1|2|5|10>|constellation <name> <on|off>|$<command>|trace"
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
                    "|baud <115200|230400>"
 #endif
   },

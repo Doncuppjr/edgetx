@@ -28,6 +28,7 @@
 
 #include "board.h"
 #include "debug.h"
+#include "serial.h"
 
 #define BT_USART_IRQ_PRIORITY 6
 
@@ -52,6 +53,19 @@ static const stm32_usart_t btUSART = {
 };
 
 DEFINE_STM32_SERIAL_PORT(BTModule, btUSART, BT_RX_FIFO_SIZE, BT_TX_FIFO_SIZE);
+#if defined(UART4_POSE_AUDIO_BENCH)
+static const etx_serial_port_t* bluetoothAux()
+{
+  const int port = serialBluetoothPort();
+  return port < 0 ? nullptr : serialGetPort(port);
+}
+
+static const stm32_serial_port* bluetoothAuxHardware()
+{
+  auto port = bluetoothAux();
+  return port ? static_cast<const stm32_serial_port*>(port->hw_def) : nullptr;
+}
+#endif
 
 #if defined(BLUETOOTH_PROBE)
 volatile uint8_t btChipPresent = 0;
@@ -378,7 +392,8 @@ void bluetoothBenchRxDiagnostics(uint32_t (&values)[4])
   values[1] = stm32SerialRxOverruns(_bt_usart_ctx);
   values[2] = stm32SerialRxHighWater(_bt_usart_ctx);
 #if defined(BT_BENCH_TX_DMA)
-  values[3] = LL_USART_IsEnabledFIFO(BT_USART);
+  auto hw = bluetoothAuxHardware();
+  values[3] = _bt_usart_ctx && hw && LL_USART_IsEnabledFIFO(hw->usart->USARTx);
 #else
   values[3] = 0;
 #endif
@@ -387,7 +402,9 @@ void bluetoothBenchRxDiagnostics(uint32_t (&values)[4])
 bool bluetoothBenchRxFifo(bool enabled)
 {
 #if defined(BT_BENCH_TX_DMA)
-  if (!_bt_usart_ctx || btMaintenance || !STM32SerialDriver.txCompleted(_bt_usart_ctx)) return false;
+  // The alternate AUX ports use DMA reception, which can be active here.
+  if (serialBluetoothPort() != SP_AUX3 || !_bt_usart_ctx || btMaintenance ||
+      !STM32SerialDriver.txCompleted(_bt_usart_ctx)) return false;
   if (bool(LL_USART_IsEnabledFIFO(BT_USART)) == enabled) return true;
   const uint32_t mask = __get_PRIMASK();
   __disable_irq();
@@ -554,11 +571,17 @@ void bluetoothPcmService()
 void bluetoothInit(uint32_t baudrate, bool enable)
 {
   if (btMaintenance) return;
+#if defined(UART4_POSE_AUDIO_BENCH)
+  auto port = bluetoothAux();
+  if (!port) return;
+  if (port->set_pwr) port->set_pwr(1);
+#else
 #if defined(BT_EN_GPIO)
   gpio_init(BT_EN_GPIO, GPIO_OUT, GPIO_PIN_SPEED_LOW);
 #endif
 #if defined(BT_PWR_GPIO)
   gpio_init(BT_PWR_GPIO, GPIO_OUT, GPIO_PIN_SPEED_LOW);
+#endif
 #endif
 
   etx_serial_init cfg = {
@@ -569,32 +592,55 @@ void bluetoothInit(uint32_t baudrate, bool enable)
   };
 
   if (!_bt_usart_ctx) {
-    auto hw_def = REF_STM32_SERIAL_PORT(BTModule);
-    _bt_usart_ctx = STM32SerialDriver.init(hw_def, &cfg);
+#if defined(UART4_POSE_AUDIO_BENCH)
+    const auto hw = bluetoothAuxHardware();
+    // Construct the descriptor once for the lifetime of the active port.
+    // The port and buffers themselves are reserved by serial startup.
+    static const stm32_serial_port selectedHardware{
+        hw->usart,
+        serialBluetoothPort() == SP_AUX3 ? BTModule_STM32Serial.rx_buffer
+                                         : hw->rx_buffer,
+        BTModule_STM32Serial.tx_buffer,
+        true};
+    _bt_usart_ctx = STM32SerialDriver.init(
+        const_cast<stm32_serial_port*>(&selectedHardware), &cfg);
+#else
+    _bt_usart_ctx = STM32SerialDriver.init(REF_STM32_SERIAL_PORT(BTModule), &cfg);
+#endif
   } else {
     STM32SerialDriver.setBaudrate(_bt_usart_ctx, baudrate);
   }
 
+#if defined(UART4_POSE_AUDIO_BENCH)
+  if (port->set_enable) port->set_enable(enable);
+#else
 #if defined(BT_EN_GPIO)
   gpio_write(BT_EN_GPIO, !enable);
 #endif
 #if defined(BT_PWR_GPIO)
   gpio_set(BT_PWR_GPIO);
 #endif
+#endif
 }
 
 void bluetoothDisable()
 {
   if (btMaintenance) return;
+#if defined(UART4_POSE_AUDIO_BENCH)
+  auto port = bluetoothAux();
+  if (port) {
+    if (port->set_enable) port->set_enable(0);
+    if (port->set_pwr) port->set_pwr(0);
+  }
+#else
 #if defined(BT_EN_GPIO)
-  // close bluetooth (recent modules will go to bootloader mode)
+  // Drive the inactive level before enabling the GPIO output.
   gpio_set(BT_EN_GPIO);
-  // MCU-only reset may leave this pin in input mode; drive the module
-  // disable level before starting the next AT handshake.
   gpio_init(BT_EN_GPIO, GPIO_OUT, GPIO_PIN_SPEED_LOW);
 #endif
 #if defined(BT_PWR_GPIO)
   gpio_clear(BT_PWR_GPIO);
+#endif
 #endif
   if (_bt_usart_ctx) {
     STM32SerialDriver.deinit(_bt_usart_ctx);
@@ -791,7 +837,11 @@ bool bluetoothUsbStart(uint32_t dfuBaud)
   uint32_t prim = __get_PRIMASK(); __disable_irq();
   STM32SerialDriver.deinit(_bt_usart_ctx);
   etx_serial_init cfg = {115200, ETX_Encoding_8N1, ETX_Dir_TX_RX, ETX_Pol_Normal};
-  _bt_usart_ctx = STM32SerialDriver.init(REF_STM32_SERIAL_PORT(BTMaintenance), &cfg);
+  auto hardware = REF_STM32_SERIAL_PORT(BTMaintenance);
+#if defined(UART4_POSE_AUDIO_BENCH)
+  if (serialBluetoothPort() != SP_AUX3) hardware = bluetoothAux()->hw_def;
+#endif
+  _bt_usart_ctx = STM32SerialDriver.init(hardware, &cfg);
   btUsbDfuBaud = dfuBaud; btUsbSwitchPending = false; btUsbAckPos = 0;
   btUsbCounters = {};
   btUsbRom = btUsbRecover = btUsbFinish = btUsbWasOpen = btUsbCompleting = false;

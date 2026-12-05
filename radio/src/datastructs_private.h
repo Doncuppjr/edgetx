@@ -1244,7 +1244,18 @@ PACK(struct RadioData {
   // dimming, so that 0 (what older settings load as) is full brightness
   NOBACKUP(uint8_t statusLedDim);
   NOBACKUP(int16_t statusLedSrc:10 CUST(r_mixSrcRawEx,w_mixSrcRawEx));
+#if defined(PCBTX15)
+  NOBACKUP(uint16_t uart4Unused:1);
+  NOBACKUP(uint16_t bluetoothInput:2);
+  NOBACKUP(uint16_t auxBluetoothConfigured:1);
+  NOBACKUP(int16_t statusLedPwmSpare:2 SKIP);
+#elif defined(PCBTX16SMK3)
+  NOBACKUP(uint16_t bluetoothInput:2);
+  NOBACKUP(uint16_t auxBluetoothConfigured:1);
+  NOBACKUP(int16_t statusLedPwmSpare:3 SKIP);
+#else
   NOBACKUP(int16_t statusLedPwmSpare:6 SKIP);
+#endif
 #endif
 
 #if defined(COLORLCD)

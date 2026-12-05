@@ -103,6 +103,11 @@ struct TrainerDiagnostics {
     uint32_t lastFrame = 0;
 };
 
+#if defined(UART4_POSE_AUDIO_BENCH)
+enum BluetoothInput : uint8_t { BT_INPUT_AUTO, BT_INPUT_TRAINER, BT_INPUT_TRACKER };
+enum BluetoothUartBaud : uint8_t { BT_BAUD_AUTO, BT_BAUD_115200 };
+#endif
+
 class Bluetooth
 {
   public:
@@ -215,6 +220,10 @@ class Bluetooth
     bool initExhausted = false;
     bool initUserOffSeen = false;
     uint8_t activeBluetoothMode = 0xff;
+#if defined(UART4_POSE_AUDIO_BENCH)
+    uint8_t activeBluetoothBaud = BT_BAUD_AUTO;
+    bool activeBluetoothCentral = false;
+#endif
     uint8_t crc;
 };
 

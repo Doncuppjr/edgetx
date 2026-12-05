@@ -40,6 +40,14 @@ uint32_t serialGetBaudrate(uint8_t port_nr);
 void serialSetBaudrate(uint8_t port_nr, uint32_t baudrate);
 
 int serialGetModePort(int mode);
+int serialGetConfiguredModePort(int mode);
+
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(BOOT)
+int serialBluetoothPort();
+bool serialBluetoothRoutingPending();
+bool serialBluetoothPortAvailable(uint8_t port_nr);
+void serialConfigureAuxMode(uint8_t port_nr, int mode);
+#endif
 
 void initSerialPorts();
 void serialInit(uint8_t port_nr, int mode);

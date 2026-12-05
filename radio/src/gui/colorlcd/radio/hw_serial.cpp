@@ -30,7 +30,17 @@
 
 SerialConfigWindow::SerialConfigWindow(Window *parent, FlexGridLayout& grid)
 {
-  for (uint8_t port_nr = 0; port_nr < MAX_SERIAL_PORTS; port_nr++) {
+#if defined(UART4_POSE_AUDIO_BENCH)
+  static constexpr uint8_t ports[] = {SP_AUX1, SP_AUX2, SP_AUX3, SP_VCP};
+  auto modes = std::vector<std::string>(STR_AUX_SERIAL_MODES,
+                                        STR_AUX_SERIAL_MODES + UART_MODE_BLUETOOTH);
+  modes.emplace_back("Bluetooth module");
+#else
+  const auto modes = STR_AUX_SERIAL_MODES;
+  uint8_t ports[MAX_SERIAL_PORTS];
+  for (uint8_t i = 0; i < MAX_SERIAL_PORTS; ++i) ports[i] = i;
+#endif
+  for (uint8_t port_nr : ports) {
     auto port = serialGetPort(port_nr);
     if (!port || !port->name) continue;
 
@@ -44,11 +54,15 @@ SerialConfigWindow::SerialConfigWindow(Window *parent, FlexGridLayout& grid)
     lv_obj_set_style_flex_cross_place(box->getLvObj(), LV_FLEX_ALIGN_CENTER, 0);
 
     auto aux = new Choice(
-        box, rect_t{}, STR_AUX_SERIAL_MODES, 0, UART_MODE_MAX,
+        box, rect_t{}, modes, 0, UART_MODE_MAX,
         [=]() { return serialGetMode(port_nr); },
         [=](int value) {
+#if defined(UART4_POSE_AUDIO_BENCH)
+          serialConfigureAuxMode(port_nr, value);
+#else
           serialSetMode(port_nr, value);
           serialInit(port_nr, value);
+#endif
           SET_DIRTY();
         });
     aux->setAvailableHandler(
@@ -73,4 +87,9 @@ SerialConfigWindow::SerialConfigWindow(Window *parent, FlexGridLayout& grid)
         grid.setColSpan(1);
     }
   }
+#if defined(UART4_POSE_AUDIO_BENCH)
+  new DynamicText(parent, rect_t{}, []() -> std::string {
+    return serialBluetoothRoutingPending() ? "Restart the radio to apply AUX routing" : "";
+  });
+#endif
 }

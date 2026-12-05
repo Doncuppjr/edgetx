@@ -201,7 +201,7 @@ void RadioHardwarePage::build(Window* window)
   new ExternalModuleWindow(window, grid);
 #endif
 
-#if defined(BLUETOOTH)
+#if defined(BLUETOOTH) && !defined(UART4_POSE_AUDIO_BENCH)
   new Subtitle(window, STR_BLUETOOTH);
   new BluetoothConfigWindow(window, grid);
 #endif

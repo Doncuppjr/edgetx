@@ -116,6 +116,7 @@ void LuaEventHandler::event_cb(lv_event_t* e)
         TRACE("EVT_TOUCH_FIRST [%d,%d]", rel_pos.x, rel_pos.y);
       }
 
+      _sliding = false;
       _startX = rel_pos.x;
       _startY = rel_pos.y;
 
@@ -124,7 +125,10 @@ void LuaEventHandler::event_cb(lv_event_t* e)
   } else if (code == LV_EVENT_RELEASED) {
     // tap count handling
     uint32_t now = time_get_ms();
-    if (now - downTime <= LUA_TAP_TIME) {
+    const bool standalone = luaScriptManager && !luaScriptManager->isWidget();
+    constexpr uint32_t standaloneTouchHoldMs = 500;
+    if (!_sliding && now - downTime <=
+        (standalone ? standaloneTouchHoldMs : LUA_TAP_TIME)) {
       if (now - tapTime > LUA_TAP_TIME) {
         tapCount = 1;
       } else {

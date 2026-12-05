@@ -37,7 +37,7 @@
 #include "gps.h"
 #include "gps_ubx.h"
 #include "edgetx.h"
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
 #include "crc.h"
 #include <stddef.h>
 #endif
@@ -144,7 +144,7 @@ static bool gpsUbxSetU1(uint32_t key, uint8_t value)
   return true;
 }
 
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
 static constexpr uint32_t UART1_BAUD_KEY = 0x40520001;
 
 bool gpsUbxSetBaud(uint32_t baud)
@@ -214,7 +214,7 @@ bool gpsUbxSetConstellation(uint32_t key, bool enabled)
   }
 }
 
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
 const char* const gpsUbxConstellationNames[6] = {
   "gps", "sbas", "galileo", "beidou", "qzss", "glonass",
 };
@@ -653,11 +653,11 @@ static uint8_t configStep;
 static bool probeSent;
 static tmr10ms_t lastProbe;
 static tmr10ms_t lastSatPoll;
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
 static bool throttleGsv;
 #endif
 
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
 void gpsUbxResetParser()
 {
   ubxParserState = 0;
@@ -669,7 +669,7 @@ void gpsUbxReset()
   ubxParserState = 0;
   configStep = 0;
   probeSent = false;
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
   throttleGsv = false;
   settings = {};
 #endif
@@ -690,7 +690,7 @@ void gpsUbxWakeup(bool detecting)
   }
   if (detecting) return;
 
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
   if (throttleGsv) {
     // On this M10, GSV groups every navigation epoch nearly fill the UART.
     // Reduce GSV to every fifth epoch in receiver RAM to leave room for NAV-SAT.
@@ -713,7 +713,7 @@ void gpsUbxWakeup(bool detecting)
     default:
       // Retry missed responses more quickly, then resume normal polling.
       if (now - lastSatPoll < (gpsRfFresh() ? 300u : 100u)) {
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
         gpsUbxSettingsWakeup(now);
 #endif
         return;
@@ -838,7 +838,7 @@ bool gpsNewFrameUBX(uint8_t c)
       if (!streamSat && !streamVersion &&
           ((msg_type != 0x0107 && msg_type != 0x0104 &&
             msg_type != 0x0500 && msg_type != 0x0501
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
             && msg_type != 0x068b
 #endif
             ) || msg_len > BUFFER_SIZE)) {
@@ -885,10 +885,10 @@ bool gpsNewFrameUBX(uint8_t c)
           for (int i = 0; i < monVerLen && i < 30; i++)
             gpsData.ubxVersion[i] = monVer[i];
           gpsData.ubxVersion[monVerLen < 30 ? monVerLen : 30] = 0;
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
           throttleGsv = strncmp(gpsData.ubxVersion, "ROM SPG 5.10", 12) == 0;
 #endif
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
         } else if (msg_type == 0x068b) {
           gpsUbxReadSettings(buf, msg_len);
 #endif

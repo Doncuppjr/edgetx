@@ -2659,6 +2659,9 @@ static const struct YamlIdStr enum_SerialPort[] = {
   {  SP_AUX1, "AUX1"  },
   {  SP_AUX2, "AUX2"  },
   {  SP_VCP, "VCP"  },
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(PCBTX15)
+  {  SP_AUX3, "AUX3"  },
+#endif
   {  0, NULL  }
 };
 
@@ -2683,6 +2686,9 @@ static const struct YamlIdStr enum_UartModes[] = {
   {  UART_MODE_DEBUG, "DEBUG"  },
   {  UART_MODE_SPACEMOUSE, "SPACEMOUSE"  },
   {  UART_MODE_EXT_MODULE, "EXT_MODULE"  },
+#if defined(UART4_POSE_AUDIO_BENCH)
+  {  UART_MODE_BLUETOOTH, "BLUETOOTH"  },
+#endif
   {  0, NULL  }
 };
 

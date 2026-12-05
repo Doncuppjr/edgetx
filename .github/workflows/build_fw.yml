@@ -12,6 +12,7 @@ on:
       - 'cmake/**'
       - 'radio/**'
       - 'docs/headphones/**'
+      - 'docs/gps/**'
       - 'tools/build-gh.sh'
       - '.gitmodules'
       - 'CMakeLists.txt'
@@ -128,10 +129,17 @@ jobs:
           retention-days: 15
           if-no-files-found: error
 
-  tx15-anchor-headphones:
-    name: Build TX15 with Anchor Headphones
+  anchor-bluetooth:
+    name: Build ${{ matrix.target }} with Anchor Bluetooth
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - target: tx15
+            artifact: tx15-anchor-headphones
+          - target: tx16smk3
+            artifact: tx16smk3-anchor-bluetooth
     container:
       image: ghcr.io/edgetx/edgetx-dev:latest
       volumes:
@@ -140,21 +148,24 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - name: Build TX15 firmware
+      - name: Build Anchor Bluetooth firmware
         env:
-          FLAVOR: tx15
+          FLAVOR: ${{ matrix.target }}
           CMAKE_BUILD_PARALLEL_LEVEL: 4
-          EXTRA_OPTIONS: -DBLUETOOTH=ON -DUART4_POSE_AUDIO_BENCH=ON
+          EXTRA_OPTIONS: -DBLUETOOTH=ON -DINTERNAL_GPS=ON -DUART4_POSE_AUDIO_BENCH=ON
         run: ./tools/build-gh.sh
-      - name: Package the Headphones tool
+      - name: Package firmware and GPS tool
+        env:
+          TARGET: ${{ matrix.target }}
+          ARTIFACT: ${{ matrix.artifact }}
         run: |
-          mkdir -p 'headphones/SCRIPTS/TOOLS'
-          cp 'docs/headphones/EdgeTX Headphones.lua' 'headphones/SCRIPTS/TOOLS/'
-          cp tx15-*.uf2 headphones/tx15-anchor-headphones.uf2
+          mkdir -p 'anchor-bluetooth/SCRIPTS/TOOLS'
+          cp "${TARGET}"-*.uf2 "anchor-bluetooth/${ARTIFACT}.uf2"
+          cp 'docs/gps/EdgeTX GPS.lua' 'anchor-bluetooth/SCRIPTS/TOOLS/'
       - uses: actions/upload-artifact@v7
         with:
-          name: tx15-anchor-headphones
-          path: headphones/
+          name: ${{ matrix.artifact }}
+          path: anchor-bluetooth/
           if-no-files-found: error
 
   package:

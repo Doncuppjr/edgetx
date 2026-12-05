@@ -42,7 +42,7 @@
 #include "gps_nmea.h"
 #include "gps_ubx.h"
 #include <ctype.h>
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
 #include <atomic>
 #endif
 
@@ -168,7 +168,7 @@ static void gpsBeginScan(uint32_t now)
 static void gpsChangeBaudrate(uint32_t now)
 {
   static constexpr uint32_t rates[] = {9600, 115200,
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
                                        230400,
 #endif
                                        57600, 19200, 38400};
@@ -189,7 +189,7 @@ static void gpsChangeBaudrate(uint32_t now)
   gpsBeginScan(now);
 }
 
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
 enum class GpsBaudPhase : uint8_t { Idle, Settling, Verifying };
 static constexpr uint32_t GPS_SAFE_BAUD = 115200;
 static constexpr uint32_t GPS_BAUD_SETTLE_TICKS = 15;
@@ -322,7 +322,7 @@ void gpsSetSerialDriver(void* ctx, const etx_serial_driver_t* drv, int protocol)
   gpsSerialCtx = ctx;
   gpsSerialDrv = drv;
   gpsNextBaud = 0;
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
   gpsFinishBaudChange("idle");
   gpsData.ubxUartBaud = 0;
 #endif
@@ -349,7 +349,7 @@ void gpsWakeup()
   }
 
   const auto now = get_tmr10ms();
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
   if (gpsBaudWakeup(now)) return;
 #endif
   if (gpsProtocol == GPS_PROTOCOL_AUTO) {

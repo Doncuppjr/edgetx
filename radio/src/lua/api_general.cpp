@@ -39,7 +39,7 @@
 #if defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
 #include "bluetooth_driver.h"
 #endif
-#if defined(INTERNAL_GPS) && defined(PCBTX15)
+#if defined(INTERNAL_GPS) && (defined(PCBTX15) || defined(PCBTX16SMK3))
 #include "gps_ubx.h"
 #include "serial.h"
 #endif
@@ -1618,7 +1618,7 @@ position interval is taken from consecutive receiver NAV-PVT timestamps.
 */
 static int luaGetTxGPSConfig(lua_State* L)
 {
-#if defined(INTERNAL_GPS) && defined(PCBTX15)
+#if defined(INTERNAL_GPS) && (defined(PCBTX15) || defined(PCBTX16SMK3))
   const auto config = gpsUbxGetSettings();
   const bool connected = gpsGetProtocol() == GPS_PROTOCOL_UBX;
   lua_createtable(L, 0, 12);
@@ -1662,7 +1662,7 @@ Returns true when queued. Check getTxGPSConfig() for receiver confirmation.
 static int luaSetTxGPSConfig(lua_State* L)
 {
   bool queued = false;
-#if defined(INTERNAL_GPS) && defined(PCBTX15)
+#if defined(INTERNAL_GPS) && (defined(PCBTX15) || defined(PCBTX16SMK3))
   const auto* name = luaL_checkstring(L, 1);
   const auto value = luaL_checkinteger(L, 2);
   if (value >= 0 && value <= 230400) queued = gpsUbxRequestSetting(name, value);

@@ -19,7 +19,7 @@
 
 bool gpsNewFrameUBX(uint8_t c);
 void gpsUbxReset();
-#if defined(PCBTX15)
+#if defined(PCBTX15) || defined(PCBTX16SMK3)
 void gpsUbxResetParser();
 bool gpsUbxSetBaud(uint32_t baud);
 bool gpsUbxPollBaud();

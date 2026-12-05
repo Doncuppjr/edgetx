@@ -30,7 +30,7 @@
 #include "dataconstants.h"
 
 #define AUX_SERIAL_TX_BUFFER 512
-#if defined(PCBTX15) && defined(INTERNAL_GPS)
+#if (defined(PCBTX15) || defined(PCBTX16SMK3)) && defined(INTERNAL_GPS)
   // Absorb a mixed NMEA/UBX burst while the menus task is drawing the display.
   #define AUX_SERIAL_RX_BUFFER 2048
 #elif defined(SDRAM)
@@ -100,9 +100,15 @@ static const stm32_usart_t aux2USART = {
   .rxGPIO = AUX2_SERIAL_RX_GPIO,
   .IRQn = AUX2_SERIAL_USART_IRQn,
   .IRQ_Prio = 7, // TODO: define constant
+#if defined(UART4_POSE_AUDIO_BENCH)
+  .txDMA = AUX2_SERIAL_DMA_TX,
+  .txDMA_Stream = AUX2_SERIAL_DMA_TX_STREAM,
+  .txDMA_Channel = AUX2_SERIAL_DMA_TX_CHANNEL,
+#else
   .txDMA = nullptr,
   .txDMA_Stream = 0,
   .txDMA_Channel = 0,
+#endif
   .rxDMA = AUX2_SERIAL_DMA_RX,
   .rxDMA_Stream = AUX2_SERIAL_DMA_RX_STREAM,
   .rxDMA_Channel = AUX2_SERIAL_DMA_RX_CHANNEL,
@@ -120,15 +126,58 @@ void set_aux2_pwr(uint8_t on)
 #define AUX2_PWR_FCT nullptr
 #endif
 
+#if defined(AUX2_SERIAL_EN_GPIO)
+static void set_aux2_enable(uint8_t on)
+{
+  gpio_write(AUX2_SERIAL_EN_GPIO, !on);
+  gpio_init(AUX2_SERIAL_EN_GPIO, GPIO_OUT, GPIO_PIN_SPEED_LOW);
+}
+#endif
+
 const etx_serial_port_t aux2SerialPort = {
   .name = "AUX2",
   .uart = &STM32SerialDriver,
   .hw_def = REF_STM32_SERIAL_PORT(Aux2),
-  .set_pwr = AUX2_PWR_FCT
+  .set_pwr = AUX2_PWR_FCT,
+#if defined(AUX2_SERIAL_EN_GPIO)
+  .set_enable = set_aux2_enable,
+#endif
 };
 #define AUX2_SERIAL_PORT &aux2SerialPort
 #else
 #define AUX2_SERIAL_PORT nullptr
+#endif
+
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(PCBTX15)
+static void set_aux3_enable(uint8_t on)
+{
+  gpio_write(BT_EN_GPIO, !on);
+  gpio_init(BT_EN_GPIO, GPIO_OUT, GPIO_PIN_SPEED_LOW);
+}
+
+static const stm32_usart_t aux3USART = {
+  .USARTx = BT_USART,
+  .txGPIO = BT_TX_GPIO,
+  .rxGPIO = BT_RX_GPIO,
+  .IRQn = BT_USART_IRQn,
+  .IRQ_Prio = 6,
+  .txDMA = BT_BENCH_TX_DMA,
+  .txDMA_Stream = BT_BENCH_TX_DMA_STREAM,
+  .txDMA_Channel = BT_BENCH_TX_DMA_REQUEST,
+  .rxDMA = nullptr,
+  .rxDMA_Stream = 0,
+  .rxDMA_Channel = 0,
+};
+
+DEFINE_STM32_SERIAL_PORT(Aux3, aux3USART, AUX_SERIAL_RX_BUFFER, AUX_SERIAL_TX_BUFFER);
+
+static const etx_serial_port_t aux3SerialPort = {
+  .name = "AUX3",
+  .uart = &STM32SerialDriver,
+  .hw_def = REF_STM32_SERIAL_PORT(Aux3),
+  .set_pwr = nullptr,
+  .set_enable = set_aux3_enable,
+};
 #endif
 
 static const etx_serial_port_t* serialPorts[MAX_AUX_SERIAL] = {
@@ -138,7 +187,10 @@ static const etx_serial_port_t* serialPorts[MAX_AUX_SERIAL] = {
 
 const etx_serial_port_t* auxSerialGetPort(int port_nr)
 {
-  if (port_nr >= MAX_AUX_SERIAL) return nullptr;
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(PCBTX15)
+  if (port_nr == SP_AUX3) return &aux3SerialPort;
+#endif
+  if (port_nr < 0 || port_nr >= MAX_AUX_SERIAL) return nullptr;
   return serialPorts[port_nr];
 }
 

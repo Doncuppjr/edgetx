@@ -42,6 +42,9 @@ struct stm32_serial_port {
   const stm32_usart_t* usart;
   const stm32_serial_buffer rx_buffer;
   const stm32_serial_buffer tx_buffer;
+#if defined(UART4_POSE_AUDIO_BENCH)
+  bool buffered_tx_dma = false;
+#endif
 };
 
 extern const etx_serial_driver_t STM32SerialDriver;

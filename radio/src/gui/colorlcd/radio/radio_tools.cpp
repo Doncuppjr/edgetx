@@ -29,6 +29,7 @@
 #include "radio_ghost_module_config.h"
 #include "radio_spectrum_analyser.h"
 #include "radio_gps_tool.h"
+#include "hw_bluetooth.h"
 #include "radio_mic_recorder.h"
 #include "standalone_lua.h"
 #include "etx_lv_theme.h"
@@ -122,8 +123,15 @@ static void scanLuaTools(std::list<ToolEntry>& scripts)
 {
   loadLuaTools();
 
-  for (auto t : luaTools)
-    scripts.emplace_back(t);
+  for (const auto& tool : luaTools) {
+#if defined(UART4_POSE_AUDIO_BENCH)
+    // The native Bluetooth tool includes the headphone controls.
+    if (strcasecmp(tool.path.c_str(),
+                   SCRIPTS_TOOLS_PATH "/EdgeTX Headphones.lua") == 0)
+      continue;
+#endif
+    scripts.emplace_back(tool);
+  }
 }
 #endif
 
@@ -230,10 +238,17 @@ struct ToolButton : public TextButton {
   {
     setWidth(TOOLS_BTN_W);
     setHeight(TOOLS_BTN_H);
+    lv_obj_clear_flag(lvobj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
 
     lv_obj_set_width(label, lv_pct(100));
     etx_obj_add_style(label, styles->text_align_center, LV_PART_MAIN);
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+  }
+
+  bool onLongPress() override
+  {
+    return lv_indev_get_type(lv_indev_get_act()) != LV_INDEV_TYPE_POINTER;
   }
 
   static LAYOUT_ORIENTATION(TOOLS_BTN_W, (LCD_W - PAD_LARGE * 3) / 3, (LCD_W - PAD_LARGE * 2) / 2)
@@ -342,6 +357,12 @@ void RadioToolsPage::rebuild(Window* window)
 
   if (isModelGPSSensorPresent())
     tools.emplace_back(ToolEntry{STR_GPS_MODEL_LOCATOR, "", run_gpstool});
+
+#if defined(UART4_POSE_AUDIO_BENCH)
+  tools.emplace_back(ToolEntry{STR_BLUETOOTH, "", [](const std::string&) {
+    openBluetoothTool();
+  }});
+#endif
 
 #if defined(HARDWARE_INTERNAL_MODULE)
   if (intSpecAnalyser)

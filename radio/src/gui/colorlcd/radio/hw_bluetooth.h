@@ -23,6 +23,10 @@
 
 #include "form.h"
 
+#if defined(UART4_POSE_AUDIO_BENCH)
+void openBluetoothTool();
+#endif
+
 class BluetoothConfigWindow
 {
  public:

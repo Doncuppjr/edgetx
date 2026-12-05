@@ -114,7 +114,7 @@ void TrainerModuleWindow::update()
   auto td = &g_model.trainerData;
   if (td->mode == TRAINER_MODE_OFF) return;
 
-#if defined(BLUETOOTH)
+#if defined(BLUETOOTH) && !defined(UART4_POSE_AUDIO_BENCH)
   if (td->mode == TRAINER_MODE_MASTER_BLUETOOTH ||
       td->mode == TRAINER_MODE_SLAVE_BLUETOOTH) {
 

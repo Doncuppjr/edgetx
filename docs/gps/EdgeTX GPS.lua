@@ -275,7 +275,7 @@ if colorDisplay then
     tealPanel = lcd.RGB(0x164441), amber = lcd.RGB(0xFFC070),
   }
   local margin = math.max(8, math.min(24, math.floor(width * 0.028)))
-  local tabY, tabH = 4, height >= 300 and 34 or 28
+  local tabY, tabH = 0, height >= 360 and 48 or height >= 300 and 40 or 32
   layout = {
     x = margin, w = width - 2 * margin, tabY = tabY, tabH = tabH,
     y = tabY + tabH + 6, bottom = height - 8,
@@ -331,11 +331,12 @@ local function drawColorTabs()
   local l, p = layout, palette
   fill(0, 0, width, height, p.bg)
 
-  local tabWidth = math.floor(l.w / #pageNames)
+  local tabWidth = math.floor(width / #pageNames)
   for i, label in ipairs(pageNames) do
-    local x = l.x + (i - 1) * tabWidth
-    local w = (i == #pageNames and l.w - (i - 1) * tabWidth or tabWidth) - 2
+    local x = (i - 1) * tabWidth
+    local w = i == #pageNames and width - x or tabWidth
     button(x, l.tabY, w, l.tabH, label, "page", i, i == page)
+    if i > 1 then fill(x, l.tabY, 1, l.tabH, p.edge) end
     if i == page then fill(x, l.tabY + l.tabH - 2, w, 2, p.teal) end
     if i == 1 and filename then
       lcd.drawFilledCircle(x + w - 7, l.tabY + 6, 2, p.amber)

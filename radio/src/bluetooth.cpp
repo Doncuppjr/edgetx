@@ -336,9 +336,13 @@ void Bluetooth::processTrainerByte(uint8_t data)
     }
     if (crc == buffer[BLUETOOTH_PACKET_SIZE - 1]) {
       if (buffer[0] == TRAINER_FRAME) {
-        processTrainerFrame(buffer);
 #if defined(UART4_POSE_AUDIO_BENCH)
-      } else if (buffer[0] == 0x92 && buffer[1] == 1) {
+        if (g_eeGeneral.bluetoothInput != BT_INPUT_TRACKER)
+#endif
+          processTrainerFrame(buffer);
+#if defined(UART4_POSE_AUDIO_BENCH)
+      } else if (buffer[0] == 0x92 && buffer[1] == 1 &&
+                 g_eeGeneral.bluetoothInput != BT_INPUT_TRAINER) {
         processPoseFrame(buffer);
 #endif
       } else if (buffer[0] == 0x91 && buffer[1] == 1 &&
@@ -682,14 +686,26 @@ void Bluetooth::wakeup()
 
   // Switching Bluetooth OFF is an explicit user rearm. A missing module
   // must not cause repeated module resets or UART traffic while flying.
+#if defined(UART4_POSE_AUDIO_BENCH)
+  const uint8_t selectedMode = serialBluetoothPort() < 0 ?
+      uint8_t(BLUETOOTH_OFF) : g_eeGeneral.bluetoothMode;
+  const bool central = selectedMode == BLUETOOTH_TRAINER &&
+                       g_model.trainerData.mode != TRAINER_MODE_SLAVE_BLUETOOTH;
+  const bool configChanged = activeBluetoothBaud != g_eeGeneral.bluetoothBaudrate ||
+                             activeBluetoothCentral != central;
+  activeBluetoothBaud = g_eeGeneral.bluetoothBaudrate;
+  activeBluetoothCentral = central;
+#else
   const uint8_t selectedMode = g_eeGeneral.bluetoothMode;
+  const bool configChanged = false;
+#endif
   const bool enabledByUser = selectedMode != BLUETOOTH_OFF;
   // Changing between active roles requires a fresh AT+ROLE handshake;
   // otherwise EdgeTX updates its UI while the module stays in its old role.
   const bool roleChangedWhileOn =
       activeBluetoothMode != 0xff &&
       activeBluetoothMode != BLUETOOTH_OFF &&
-      enabledByUser && activeBluetoothMode != selectedMode;
+      enabledByUser && (activeBluetoothMode != selectedMode || configChanged);
   activeBluetoothMode = selectedMode;
   if (roleChangedWhileOn) {
     bluetoothDisable();
@@ -836,9 +852,15 @@ void Bluetooth::wakeup()
   }
 #endif
 
+#if defined(UART4_POSE_AUDIO_BENCH)
+  // AUX ownership and module power are radio settings. The model still
+  // controls whether received trainer data is consumed by the mixer.
+  if (!enabledByUser) {
+#else
   if (g_eeGeneral.bluetoothMode == BLUETOOTH_OFF ||
       (g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
        !IS_BLUETOOTH_TRAINER() && !otaRequested)) {
+#endif
 
     if (state != BLUETOOTH_STATE_OFF) {
       bluetoothDisable();
@@ -864,15 +886,12 @@ void Bluetooth::wakeup()
     bluetoothInit(BLUETOOTH_FACTORY_BAUDRATE, true);
     state = BLUETOOTH_STATE_FACTORY_BAUDRATE_INIT;
 #if defined(UART4_POSE_AUDIO_BENCH)
-    benchBaudAttempt = !otaRequested && initAttemptCount <= 2 &&
-                       g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
-                       g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH;
-    if (benchBaudAttempt) {
-      // Anchor can wake from System OFF when the module enable is asserted.
-      // Let its bootloader hand off and the factory UART start before the command.
-      wakeupTime = now + 50; // 500 ms
-      return;
-    }
+    benchBaudAttempt = !otaRequested &&
+                       g_eeGeneral.bluetoothBaudrate != BT_BAUD_115200 &&
+                       initAttemptCount <= 2 && central;
+    // Allow Anchor to boot after its enable signal or AUX power is switched on.
+    wakeupTime = now + 50; // 500 ms
+    return;
 #endif
   }
 
@@ -965,8 +984,12 @@ void Bluetooth::wakeup()
         otaRequestTime = now;
         state = BLUETOOTH_STATE_OTA_WAIT_ACK;
       } else {
+#if defined(UART4_POSE_AUDIO_BENCH)
+        if (central)
+#else
         if (g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
             g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH)
+#endif
           writeString("AT+ROLE1");
         else
           writeString("AT+ROLE0");
@@ -1319,6 +1342,10 @@ const char * Bluetooth::doFlashFirmware(const char * filename, ProgressHandler p
 
 const char * Bluetooth::flashFirmware(const char * filename, ProgressHandler progressHandler)
 {
+#if defined(UART4_POSE_AUDIO_BENCH)
+  if (serialBluetoothPort() != SP_AUX3)
+    return "This update requires the AUX3 module-enable pin";
+#endif
   if (otaRequested || state == BLUETOOTH_STATE_USB_ACTIVE ||
       state == BLUETOOTH_STATE_OTA_WAIT_ACK || state == BLUETOOTH_STATE_OTA_ACTIVE)
     return "Bluetooth UART owned by maintenance";
