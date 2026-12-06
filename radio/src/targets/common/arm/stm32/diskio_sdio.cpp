@@ -576,13 +576,27 @@ static DRESULT sdio_wait_dma(DmaResult expected)
   return RES_ERROR;
 }
 
+// Keep the SD command and response in one task slice. DMA completion and
+// interrupts still run while task switches are suspended.
+static HAL_StatusTypeDef sdio_start_read_dma(BYTE* buff, DWORD sector, UINT count)
+{
+#if !defined(BOOT)
+  scheduler_suspend();
+#endif
+  HAL_StatusTypeDef result = HAL_SD_ReadBlocks_DMA(&sdio, buff, sector, count);
+#if !defined(BOOT)
+  scheduler_resume();
+#endif
+  return result;
+}
+
 static DRESULT _read_dma(BYTE* buff, DWORD sector, UINT count)
 {
   sdio_dma_begin();
 #if __CORTEX_M >= 0x07
   SCB_CleanInvalidateDCache_by_Addr(buff, count * 512);
 #endif
-  if (HAL_SD_ReadBlocks_DMA(&sdio, buff, sector, count) != HAL_OK) {
+  if (sdio_start_read_dma(buff, sector, count) != HAL_OK) {
     sdio_cancel_dma();
     return RES_ERROR;
   }
