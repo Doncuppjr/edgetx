@@ -21,6 +21,7 @@
 
 #include "edgetx.h"
 #include "ff.h"
+#include "notices.h"
 
 #include "analogs.h"
 #include "switches.h"
@@ -408,12 +409,19 @@ void logsWrite()
   if (!logPeriodMs.load() || !logFileReady.load() || !loggingAllowed()) return;
 #endif
   static const char * error_displayed = nullptr;
+  // Whether that error reached the warning slot: a notice is refused while
+  // another warning waits there, so it is posted again on the next pass
+  static bool error_posted = false;
 
   if (!sdMounted()) {
     return;
   }
 
   if (isFunctionActive(FUNCTION_LOGS) && logDelay100ms > 0 && !usbPlugged()) {
+    if (error_displayed && !error_posted) {
+      error_posted = POPUP_WARNING_ON_UI_TASK(error_displayed, nullptr);
+    }
+
     #if defined(SIMU) || !defined(RTCLOCK)
     tmr10ms_t tmr10ms = get_tmr10ms();                                        // tmr10ms works in 10ms increments
     if (lastLogTime == 0 || (tmr10ms_t)(tmr10ms - lastLogTime) >= (tmr10ms_t)(logDelay100ms*10)-1) {
@@ -442,7 +450,7 @@ void logsWrite()
         if (result) {
           if (result != error_displayed) {
             error_displayed = result;
-            POPUP_WARNING_ON_UI_TASK(result, nullptr);
+            error_posted = POPUP_WARNING_ON_UI_TASK(result, nullptr);
           }
           return;
         }
@@ -539,17 +547,21 @@ void logsWrite()
       int result = f_printf(&g_oLogFile, "%d.%d\n", abs(qr.quot), abs(qr.rem));
 
       if (result < 0) {
+        // The worker already holds logFileMutex; logsClose() would relock it.
         closeLogFile();
-        if (error_displayed != STR_SDCARD_ERROR &&
-            POPUP_WARNING_ON_UI_TASK(STR_SDCARD_ERROR, nullptr))
+        if (error_displayed != STR_SDCARD_ERROR) {
           error_displayed = STR_SDCARD_ERROR;
+          error_posted = POPUP_WARNING_ON_UI_TASK(STR_SDCARD_ERROR, nullptr);
+        }
       } else {
         error_displayed = nullptr;
+        error_posted = false;
       }
     }
   }
   else {
     error_displayed = nullptr;
+    error_posted = false;
     closeLogFile();
     
 #if !defined(SD_LOGGING_WORKER) && !defined(SIMU)

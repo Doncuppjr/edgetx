@@ -21,12 +21,12 @@
 
 #include "popups.h"
 
-#include <atomic>
 
 
 #include "dialog.h"
 #include "edgetx.h"
 #include "etx_lv_theme.h"
+#include "notices.h"
 #include "hal/watchdog_driver.h"
 #include "lvgl/src/hal/lv_hal_tick.h"
 #include "mainwindow.h"
@@ -53,40 +53,19 @@ void POPUP_WARNING(const char* message, const char* info)
   _run_popup_dialog("Warning", message, info);
 }
 
-enum class WarningSlotState : uint32_t { Empty, Publishing, Pending, Showing };
-static std::atomic<WarningSlotState> warningSlot{WarningSlotState::Empty};
-static_assert(decltype(warningSlot)::is_always_lock_free);
-static const char* pendingWarning;
-static const char* pendingWarningInfo;
-
-// Only the UI task consumes a warning and constructs or closes its dialog.
-void show_ui_popup()
+// The UI owns each dialog. Keep it asynchronous so the UI loop can continue
+// while a notice is displayed, and show the next waiting notice on dismissal.
+static bool noticeShowing = false;
+void presentNotices()
 {
-  auto expected = WarningSlotState::Pending;
-  if (!warningSlot.compare_exchange_strong(expected, WarningSlotState::Showing,
-                                           std::memory_order_acquire,
-                                           std::memory_order_relaxed))
-    return;
-
-  auto dialog = new MessageDialog("Warning", pendingWarning, pendingWarningInfo);
-  dialog->onClosing([] {
-    warningSlot.store(WarningSlotState::Empty, std::memory_order_release);
-  });
-}
-
-bool POPUP_WARNING_ON_UI_TASK(const char* message, const char* info)
-{
-  auto expected = WarningSlotState::Empty;
-  if (!warningSlot.compare_exchange_strong(expected, WarningSlotState::Publishing,
-                                           std::memory_order_acquire,
-                                           std::memory_order_relaxed)) {
-    return false;
-  }
-
-  pendingWarning = message;
-  pendingWarningInfo = info;
-  warningSlot.store(WarningSlotState::Pending, std::memory_order_release);
-  return true;
+  if (noticeShowing) return;
+  Notice notice;
+  if (!noticeTake(notice)) return;
+  noticeShowing = true;
+  auto dialog = new MessageDialog(
+      notice.level == NOTICE_ADVISORY ? "Message" : "Warning",
+      notice.text, notice.info);
+  dialog->onClosing([] { noticeShowing = false; });
 }
 
 // Bubble popup style
