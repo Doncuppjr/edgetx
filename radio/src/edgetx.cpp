@@ -66,6 +66,8 @@
   #include "theme_manager.h"
   #include "view_main.h"
   #include "view_text.h"
+#elif defined(GUI)
+  #include "draw_functions.h"
 #endif
 
 #if defined(CROSSFIRE)
