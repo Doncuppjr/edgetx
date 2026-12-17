@@ -21,6 +21,9 @@
 
 #include "popups.h"
 
+#include <atomic>
+
+
 #include "dialog.h"
 #include "edgetx.h"
 #include "etx_lv_theme.h"
@@ -50,30 +53,39 @@ void POPUP_WARNING(const char* message, const char* info)
   _run_popup_dialog("Warning", message, info);
 }
 
-static const char* ui_popup_title = nullptr;
-static const char* ui_popup_msg = nullptr;
-static const char* ui_popup_info = nullptr;
-static bool ui_popup_active = false;
+enum class WarningSlotState : uint32_t { Empty, Publishing, Pending, Showing };
+static std::atomic<WarningSlotState> warningSlot{WarningSlotState::Empty};
+static_assert(decltype(warningSlot)::is_always_lock_free);
+static const char* pendingWarning;
+static const char* pendingWarningInfo;
 
-// Allow UI task to show a popup deferred from another task.
+// Only the UI task consumes a warning and constructs or closes its dialog.
 void show_ui_popup()
 {
-  if (ui_popup_active) {
-    _run_popup_dialog(ui_popup_title, ui_popup_msg, ui_popup_info);
-    ui_popup_active = false;
-  }
+  auto expected = WarningSlotState::Pending;
+  if (!warningSlot.compare_exchange_strong(expected, WarningSlotState::Showing,
+                                           std::memory_order_acquire,
+                                           std::memory_order_relaxed))
+    return;
+
+  auto dialog = new MessageDialog("Warning", pendingWarning, pendingWarningInfo);
+  dialog->onClosing([] {
+    warningSlot.store(WarningSlotState::Empty, std::memory_order_release);
+  });
 }
 
 bool POPUP_WARNING_ON_UI_TASK(const char* message, const char* info)
 {
-  // if already in a popup, ignore call
-  if (ui_popup_active) return false;
+  auto expected = WarningSlotState::Empty;
+  if (!warningSlot.compare_exchange_strong(expected, WarningSlotState::Publishing,
+                                           std::memory_order_acquire,
+                                           std::memory_order_relaxed)) {
+    return false;
+  }
 
-  ui_popup_title = "Warning";
-  ui_popup_msg = message;
-  ui_popup_info = info;
-  ui_popup_active = true;
-
+  pendingWarning = message;
+  pendingWarningInfo = info;
+  warningSlot.store(WarningSlotState::Pending, std::memory_order_release);
   return true;
 }
 
