@@ -290,6 +290,13 @@ void logsShutdown()
 #endif
 }
 
+void logsResume()
+{
+#if defined(SD_LOGGING_WORKER)
+  loggingClosing.store(false);
+#endif
+}
+
 void logsClose()
 {
 #if defined(SD_LOGGING_WORKER)

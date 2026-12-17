@@ -1346,6 +1346,7 @@ void edgeTxResume()
 #endif
 
   referenceSystemAudioFiles();
+  logsResume();
 }
 
 #define INSTANT_TRIM_MARGIN 10 /* around 1% */

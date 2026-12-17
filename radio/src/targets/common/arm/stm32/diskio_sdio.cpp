@@ -191,8 +191,11 @@ static DMA_HandleTypeDef sdioTxDma;
 #endif
 
 // Disk status
-static volatile uint32_t WriteStatus;
-static volatile uint32_t ReadStatus;
+enum class DmaResult : uint32_t { Waiting, ReadDone, WriteDone, Error };
+static volatile DmaResult dmaResult;
+static bool recoveryPending = false;
+static bool recoveryCardChanged = false;
+static uint32_t recoveryCid[4];
 
 static void _sd_sdio_clk_enable(SD_SDIO_TypeDef* periph)
 {
@@ -270,34 +273,8 @@ static void sdio_low_level_init(void)
 }
 
 HAL_SD_CardInfoTypeDef cardInfo;
-static DSTATUS sdio_initialize(BYTE lun)
-{
-#if defined(SD2_PRESENT_GPIO)
-  /* Define active SD */
-  // SD_SDIO2_ONLY: no internal SDMMC1 to fall back to, always use the reader
-#if !defined(SD_SDIO2_ONLY)
-  if (gpio_read(SD2_PRESENT_GPIO) == 0)
-#endif
-  {
-    currentSD.periph = SDMMC2;
-    currentSD.D0 = SD2_SDIO_PIN_D0;
-    currentSD.AF_D0 = SD2_SDIO_AF_D0;
-    currentSD.D1 = SD2_SDIO_PIN_D1;
-    currentSD.AF_D1 = SD2_SDIO_AF_D1;
-    currentSD.D2 = SD2_SDIO_PIN_D2;
-    currentSD.AF_D2 = SD2_SDIO_AF_D2;
-    currentSD.D3 = SD2_SDIO_PIN_D3;
-    currentSD.AF_D3 = SD2_SDIO_AF_D3;
-    currentSD.CMD = SD2_SDIO_PIN_CMD;
-    currentSD.AF_CMD = SD2_SDIO_AF_CMD;
-    currentSD.CLK = SD2_SDIO_PIN_CLK;
-    currentSD.AF_CLK = SD2_SDIO_AF_CLK;
-    currentSD.IRQn = SDMMC2_IRQn;
-    currentSD.SD_CLK_DIV = SD2_SDIO_TRANSFER_CLK_DIV;
-  }
-#endif
-
-  /* SDIO Peripheral Low Level Init */
+static DSTATUS sdio_initialize_card()
+{  /* SDIO Peripheral Low Level Init */
   sdio_low_level_init();
 
   /*!< Configure the SDIO peripheral */
@@ -345,6 +322,38 @@ static DSTATUS sdio_initialize(BYTE lun)
   return RES_OK;
 }
 
+static DSTATUS sdio_initialize(BYTE lun)
+{
+  recoveryPending = false;
+  recoveryCardChanged = false;
+#if defined(SD2_PRESENT_GPIO)
+  /* Define active SD */
+  // SD_SDIO2_ONLY: no internal SDMMC1 to fall back to, always use the reader
+#if !defined(SD_SDIO2_ONLY)
+  if (gpio_read(SD2_PRESENT_GPIO) == 0)
+#endif
+  {
+    currentSD.periph = SDMMC2;
+    currentSD.D0 = SD2_SDIO_PIN_D0;
+    currentSD.AF_D0 = SD2_SDIO_AF_D0;
+    currentSD.D1 = SD2_SDIO_PIN_D1;
+    currentSD.AF_D1 = SD2_SDIO_AF_D1;
+    currentSD.D2 = SD2_SDIO_PIN_D2;
+    currentSD.AF_D2 = SD2_SDIO_AF_D2;
+    currentSD.D3 = SD2_SDIO_PIN_D3;
+    currentSD.AF_D3 = SD2_SDIO_AF_D3;
+    currentSD.CMD = SD2_SDIO_PIN_CMD;
+    currentSD.AF_CMD = SD2_SDIO_AF_CMD;
+    currentSD.CLK = SD2_SDIO_PIN_CLK;
+    currentSD.AF_CLK = SD2_SDIO_AF_CLK;
+    currentSD.IRQn = SDMMC2_IRQn;
+    currentSD.SD_CLK_DIV = SD2_SDIO_TRANSFER_CLK_DIV;
+  }
+#endif
+
+  return sdio_initialize_card();
+}
+
 // DMA scratch buffer used in case the input buffer is not aligned.
 // On STM32H750 it also handles SDRAM-targeted reads: the SDMMC FIFO
 // overruns when DMA writes directly to the comparatively slow SDRAM,
@@ -363,32 +372,43 @@ typedef enum
   SD_TRANSFER_ERROR
 } SDTransferState;
 
-static SDTransferState sdio_check_card_state()
+static SDTransferState sdio_check_card_state(uint32_t remainingMs)
 {
-  HAL_SD_CardStateTypeDef cardstate = HAL_SD_GetCardState(&sdio);
-
-  if (cardstate == HAL_SD_CARD_TRANSFER) {
-    return SD_TRANSFER_OK;
-  }
-  else if (cardstate == HAL_SD_CARD_ERROR) {
+#if defined(SDMMC1)
+  // The HAL status command can wait for seconds inside a single poll.
+  SDMMC_CmdInitTypeDef cmd = {};
+  cmd.Argument = sdio.SdCard.RelCardAdd << 16U;
+  cmd.CmdIndex = SDMMC_CMD_SEND_STATUS;
+  cmd.Response = SDMMC_RESPONSE_SHORT;
+  cmd.WaitForInterrupt = SDMMC_WAIT_NO;
+  cmd.CPSM = SDMMC_CPSM_ENABLE;
+  const uint32_t commandTimeout = remainingMs < 5 ? remainingMs : 5;
+  if (SDMMC_SendCommand(sdio.Instance, &cmd) != HAL_OK ||
+      SDMMC_GetCmdResp1(sdio.Instance, SDMMC_CMD_SEND_STATUS, commandTimeout) != 0)
     return SD_TRANSFER_ERROR;
-  }
-
+  const auto cardstate = (SDMMC_GetResponse(sdio.Instance, SDMMC_RESP1) >> 9U) & 0x0FU;
+#else
+  (void)remainingMs;
+  const auto cardstate = HAL_SD_GetCardState(&sdio);
+#endif
+  if (cardstate == HAL_SD_CARD_TRANSFER) return SD_TRANSFER_OK;
+  if (cardstate == 0 || cardstate == HAL_SD_CARD_ERROR ||
+      cardstate == HAL_SD_CARD_DISCONNECTED) return SD_TRANSFER_ERROR;
   return SD_TRANSFER_BUSY;
 }
 
-static int sdio_check_card_state_with_timeout(uint32_t timeout)
+static DRESULT sdio_wait_ready()
 {
-  uint32_t timer = HAL_GetTick();
-  /* block until SDIO IP is ready again or a timeout occur */
-  while(HAL_GetTick() - timer < timeout) {
-    auto state = sdio_check_card_state();
+  const uint32_t start = HAL_GetTick();
+  for (;;) {
+    const uint32_t elapsed = HAL_GetTick() - start;
+    if (elapsed >= SD_TIMEOUT) return RES_ERROR;
+    const auto state = sdio_check_card_state(SD_TIMEOUT - elapsed);
     if (state != SD_TRANSFER_BUSY) {
-      return state == SD_TRANSFER_OK ? 0 : -1;
+      return state == SD_TRANSFER_OK && HAL_GetTick() - start < SD_TIMEOUT
+                 ? RES_OK : RES_ERROR;
     }
   }
-
-  return -1;
 }
 
 static DSTATUS sdio_status(BYTE lun)
@@ -413,39 +433,79 @@ static DSTATUS sdio_status(BYTE lun)
   return stat;
 }
 
+static void sdio_cancel_dma()
+{
+  memcpy(recoveryCid, sdio.CID, sizeof(recoveryCid));
+  recoveryPending = true;
+  NVIC_DisableIRQ(currentSD.IRQn);
+#if defined(SDMMC1)
+  // HAL_SD_Abort can wait for the card using the peripheral's data timeout.
+  // Reset the integrated DMA so it cannot touch the caller's buffer again.
+#if defined(SDMMC2)
+  if (currentSD.periph == SDMMC2) {
+    __HAL_RCC_SDMMC2_FORCE_RESET();
+    __HAL_RCC_SDMMC2_RELEASE_RESET();
+  } else
+#endif
+  {
+    __HAL_RCC_SDMMC1_FORCE_RESET();
+    __HAL_RCC_SDMMC1_RELEASE_RESET();
+  }
+  sdio.State = HAL_SD_STATE_RESET;
+#else
+  HAL_SD_Abort(&sdio);
+  __HAL_RCC_SDIO_FORCE_RESET();
+  __HAL_RCC_SDIO_RELEASE_RESET();
+  sdio.State = HAL_SD_STATE_RESET;
+#if defined(SD_SDIO_DMA)
+  NVIC_ClearPendingIRQ(SD_SDIO_DMA_IRQn);
+#endif
+#endif
+  __DSB();
+  NVIC_ClearPendingIRQ(currentSD.IRQn);
+}
+
+static DRESULT sdio_prepare(BYTE lun)
+{
+  if (sdio_status(lun) & STA_NODISK || recoveryCardChanged) return RES_NOTRDY;
+  if (recoveryPending) {
+    // Recover the active controller without switching slots under a mounted FS.
+    if (sdio_initialize_card() != RES_OK) return RES_NOTRDY;
+    recoveryPending = false;
+    recoveryCardChanged = memcmp(recoveryCid, sdio.CID, sizeof(recoveryCid)) != 0;
+    if (recoveryCardChanged) return RES_NOTRDY;
+  }
+  return sdio_wait_ready();
+}
+
+static DRESULT sdio_wait_dma(DmaResult expected)
+{
+  const uint32_t start = HAL_GetTick();
+  while (dmaResult == DmaResult::Waiting && HAL_GetTick() - start < SD_TIMEOUT) {}
+  if (dmaResult == expected && HAL_GetTick() - start < SD_TIMEOUT) return RES_OK;
+  sdio_cancel_dma();
+  return RES_ERROR;
+}
+
 static DRESULT _read_dma(BYTE* buff, DWORD sector, UINT count)
 {
-  ReadStatus = 0;
-
+  dmaResult = DmaResult::Waiting;
 #if __CORTEX_M >= 0x07
   SCB_CleanInvalidateDCache_by_Addr(buff, count * 512);
 #endif
-
   if (HAL_SD_ReadBlocks_DMA(&sdio, buff, sector, count) != HAL_OK) {
-    TRACE("SD ReadBlocks failed (s:%u/c:%u)", sector, (uint32_t)count);
+    sdio_cancel_dma();
     return RES_ERROR;
   }
-
-  // Wait for the reading process to complete or a timeout to occur
-  uint32_t timeout = HAL_GetTick();
-  while((ReadStatus == 0) && ((HAL_GetTick() - timeout) < SD_TIMEOUT));
-
-  if (ReadStatus == 0) {
-    TRACE("SD read timeout (s:%u c:%u)", sector, (uint32_t)count);
-    return RES_ERROR;
-  }
-
-  ReadStatus = 0;
-  return RES_OK;
+  return sdio_wait_dma(DmaResult::ReadDone);
 }
 
 static DRESULT sdio_read(BYTE lun, BYTE * buff, DWORD sector, UINT count)
 {
   DRESULT res = RES_OK;
 
-  if (sdio_check_card_state_with_timeout(SD_TIMEOUT) < 0) {
-    return RES_ERROR;
-  }
+  res = sdio_prepare(lun);
+  if (res != RES_OK) return res;
 
   if (!_IS_DMA_BUFFER(buff) || !_IS_ALIGNED(buff)) {
     while (count) {
@@ -456,6 +516,8 @@ static DRESULT sdio_read(BYTE lun, BYTE * buff, DWORD sector, UINT count)
       buff   += chunk * BLOCK_SIZE;
       sector += chunk;
       count  -= chunk;
+      res = sdio_wait_ready();
+      if (res != RES_OK) break;
     }
     return res;
   }
@@ -463,7 +525,7 @@ static DRESULT sdio_read(BYTE lun, BYTE * buff, DWORD sector, UINT count)
   res = _read_dma(buff, sector, count);
   if (res != RES_OK) return res;
 
-  if (sdio_check_card_state_with_timeout(SD_TIMEOUT) < 0) {
+  if (sdio_wait_ready() != RES_OK) {
     TRACE("SD getstatus timeout, s:%u c:%u", sector, (uint32_t)count);
     return RES_ERROR;
   }
@@ -476,33 +538,20 @@ static DRESULT _write_dma(const BYTE *buff, DWORD sector, UINT count)
 #if __CORTEX_M >= 0x07
   SCB_CleanDCache_by_Addr((void *)buff, count * 512);
 #endif
-
-  WriteStatus = 0;
+  dmaResult = DmaResult::Waiting;
   if (HAL_SD_WriteBlocks_DMA(&sdio, (uint8_t*)buff, sector, count) != HAL_OK) {
-    TRACE("SD WriteBlocks failed (s:%u/c:%u)", sector, (uint32_t)count);
+    sdio_cancel_dma();
     return RES_ERROR;
   }
-
-  // Wait that the writing process is completed or a timeout occurs
-  uint32_t timeout = HAL_GetTick();
-  while((WriteStatus == 0) && ((HAL_GetTick() - timeout) < SD_TIMEOUT));
-
-  if (WriteStatus == 0) {
-    TRACE("SD write timeout (s:%u/c:%u)", sector, (uint32_t)count);
-    return RES_ERROR;
-  }
-
-  WriteStatus = 0;
-  return RES_OK;
+  return sdio_wait_dma(DmaResult::WriteDone);
 }
 
 static DRESULT sdio_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
 {
   DRESULT res = RES_OK;
 
-  if (sdio_check_card_state_with_timeout(SD_TIMEOUT) < 0) {
-    return RES_ERROR;
-  }
+  res = sdio_prepare(lun);
+  if (res != RES_OK) return res;
 
   if (!_IS_DMA_BUFFER(buff) || !_IS_ALIGNED(buff)) {
     while (count--) {
@@ -511,7 +560,7 @@ static DRESULT sdio_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
       if (res != RES_OK) break;
       buff += BLOCK_SIZE;
 
-      if (sdio_check_card_state_with_timeout(SD_TIMEOUT) < 0) {
+      if (sdio_wait_ready() != RES_OK) {
         return RES_ERROR;
       }
     }
@@ -521,7 +570,7 @@ static DRESULT sdio_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
   res = _write_dma(buff, sector, count);
   if (res != RES_OK) return res;
 
-  if (sdio_check_card_state_with_timeout(SD_TIMEOUT) < 0) {
+  if (sdio_wait_ready() != RES_OK) {
     TRACE("SD getstatus timeout, s:%u c: %u", sector, (uint32_t)count);
     return RES_ERROR;
   }
@@ -578,8 +627,7 @@ DRESULT sdio_ioctl(BYTE lun, BYTE ctrl, void *buff)
       break;
 
     case CTRL_SYNC:
-      /* Complete pending write process */
-      while (sdio_check_card_state() == SD_TRANSFER_BUSY);
+      res = recoveryPending || recoveryCardChanged ? RES_ERROR : sdio_wait_ready();
       break;
 
     default:
@@ -604,13 +652,13 @@ const diskio_driver_t sdio_diskio_driver = {
 extern "C" void HAL_SD_ErrorCallback(SD_HandleTypeDef *hsd)
 {
   UNUSED(hsd);
-  WriteStatus = 2;
+  dmaResult = DmaResult::Error;
 }
 
 extern "C" void HAL_SD_TxCpltCallback(SD_HandleTypeDef *hsd)
 {
   UNUSED(hsd);
-  WriteStatus = 1;
+  if (dmaResult != DmaResult::Error) dmaResult = DmaResult::WriteDone;
 }
 
 /**
@@ -622,7 +670,7 @@ extern "C" void HAL_SD_TxCpltCallback(SD_HandleTypeDef *hsd)
 extern "C" void HAL_SD_RxCpltCallback(SD_HandleTypeDef *hsd)
 {
   UNUSED(hsd);
-  ReadStatus = 1;
+  if (dmaResult != DmaResult::Error) dmaResult = DmaResult::ReadDone;
 }
 
 #if defined(SDMMC1)

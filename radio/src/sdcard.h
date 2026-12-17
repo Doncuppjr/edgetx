@@ -118,6 +118,7 @@ extern uint8_t logDelay100ms;
 void logsInit();
 void logsClose();
 void logsShutdown();
+void logsResume();
 void logsWrite();
 
 void sdInit();
