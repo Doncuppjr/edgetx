@@ -39,6 +39,10 @@
 
 #include <string.h>
 
+#if defined(FREE_RTOS) && defined(SDMMC1)
+#include "os/task_freertos.h"
+#endif
+
 #if !defined(SD_SDIO_PIN_D0)
 #  define SD_SDIO_PIN_D0 GPIO_PIN(GPIOC, 8)
 #  if defined(STM32H7RS)
@@ -193,9 +197,51 @@ static DMA_HandleTypeDef sdioTxDma;
 // Disk status
 enum class DmaResult : uint32_t { Waiting, ReadDone, WriteDone, Error };
 static volatile DmaResult dmaResult;
+
+#if defined(FREE_RTOS) && defined(SDMMC1)
+static StaticSemaphore_t dmaDoneStorage;
+static SemaphoreHandle_t dmaDone;
+static volatile bool dmaTaskWaiting;
+
+static bool sdio_can_block()
+{
+  return __get_IPSR() == 0 && __get_BASEPRI() == 0 && __get_PRIMASK() == 0 &&
+         xTaskGetSchedulerState() == taskSCHEDULER_RUNNING;
+}
+#endif
+
+static void sdio_dma_begin()
+{
+#if defined(FREE_RTOS) && defined(SDMMC1)
+  const bool canBlock = sdio_can_block();
+  if (canBlock) {
+    if (!dmaDone) dmaDone = xSemaphoreCreateBinaryStatic(&dmaDoneStorage);
+    xSemaphoreTake(dmaDone, 0);
+  }
+#endif
+  dmaResult = DmaResult::Waiting;
+#if defined(FREE_RTOS) && defined(SDMMC1)
+  dmaTaskWaiting = canBlock;
+#endif
+}
+
+static void sdio_dma_complete(DmaResult result)
+{
+  if (dmaResult == DmaResult::Error) return;
+  dmaResult = result;
+#if defined(FREE_RTOS) && defined(SDMMC1)
+  if (dmaTaskWaiting) {
+    BaseType_t wake = pdFALSE;
+    xSemaphoreGiveFromISR(dmaDone, &wake);
+    portYIELD_FROM_ISR(wake);
+  }
+#endif
+}
 static bool recoveryPending = false;
 static bool recoveryCardChanged = false;
+static bool cardInitialized = false;
 static uint32_t recoveryCid[4];
+
 
 static void _sd_sdio_clk_enable(SD_SDIO_TypeDef* periph)
 {
@@ -242,7 +288,12 @@ static void sdio_low_level_init(void)
 #endif
 
   // SDIO Interrupt ENABLE
+#if defined(FREE_RTOS) && defined(SDMMC1)
+  // This IRQ wakes the SD task and must still preempt USB MSC callbacks.
+  NVIC_SetPriority(currentSD.IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY);
+#else
   NVIC_SetPriority(currentSD.IRQn, 0);
+#endif
   NVIC_EnableIRQ(currentSD.IRQn);
 
 #if defined(SD_SDIO_DMA)
@@ -326,6 +377,7 @@ static DSTATUS sdio_initialize(BYTE lun)
 {
   recoveryPending = false;
   recoveryCardChanged = false;
+  cardInitialized = false;
 #if defined(SD2_PRESENT_GPIO)
   /* Define active SD */
   // SD_SDIO2_ONLY: no internal SDMMC1 to fall back to, always use the reader
@@ -351,7 +403,9 @@ static DSTATUS sdio_initialize(BYTE lun)
   }
 #endif
 
-  return sdio_initialize_card();
+  const auto result = sdio_initialize_card();
+  cardInitialized = result == RES_OK;
+  return result;
 }
 
 // DMA scratch buffer used in case the input buffer is not aligned.
@@ -400,6 +454,9 @@ static SDTransferState sdio_check_card_state(uint32_t remainingMs)
 static DRESULT sdio_wait_ready()
 {
   const uint32_t start = HAL_GetTick();
+#if defined(FREE_RTOS) && defined(SDMMC1)
+  const bool canBlock = sdio_can_block();
+#endif
   for (;;) {
     const uint32_t elapsed = HAL_GetTick() - start;
     if (elapsed >= SD_TIMEOUT) return RES_ERROR;
@@ -408,6 +465,9 @@ static DRESULT sdio_wait_ready()
       return state == SD_TRANSFER_OK && HAL_GetTick() - start < SD_TIMEOUT
                  ? RES_OK : RES_ERROR;
     }
+#if defined(FREE_RTOS) && defined(SDMMC1)
+    if (canBlock) vTaskDelay(1);
+#endif
   }
 }
 
@@ -430,11 +490,18 @@ static DSTATUS sdio_status(BYTE lun)
   }
 #endif
 
+  if ((stat & STA_NODISK) && cardInitialized && !recoveryPending && !recoveryCardChanged) {
+    memcpy(recoveryCid, sdio.CID, sizeof(recoveryCid));
+    recoveryPending = true;
+  }
   return stat;
 }
 
 static void sdio_cancel_dma()
 {
+#if defined(FREE_RTOS) && defined(SDMMC1)
+  dmaTaskWaiting = false;
+#endif
   memcpy(recoveryCid, sdio.CID, sizeof(recoveryCid));
   recoveryPending = true;
   NVIC_DisableIRQ(currentSD.IRQn);
@@ -481,7 +548,17 @@ static DRESULT sdio_prepare(BYTE lun)
 static DRESULT sdio_wait_dma(DmaResult expected)
 {
   const uint32_t start = HAL_GetTick();
-  while (dmaResult == DmaResult::Waiting && HAL_GetTick() - start < SD_TIMEOUT) {}
+#if defined(FREE_RTOS) && defined(SDMMC1)
+  if (dmaTaskWaiting) {
+    if (dmaResult == DmaResult::Waiting)
+      xSemaphoreTake(dmaDone, pdMS_TO_TICKS(SD_TIMEOUT));
+    dmaTaskWaiting = false;
+  } else
+#endif
+  {
+    // USB callbacks and the bootloader cannot block on a task semaphore.
+    while (dmaResult == DmaResult::Waiting && HAL_GetTick() - start < SD_TIMEOUT) {}
+  }
   if (dmaResult == expected && HAL_GetTick() - start < SD_TIMEOUT) return RES_OK;
   sdio_cancel_dma();
   return RES_ERROR;
@@ -489,7 +566,7 @@ static DRESULT sdio_wait_dma(DmaResult expected)
 
 static DRESULT _read_dma(BYTE* buff, DWORD sector, UINT count)
 {
-  dmaResult = DmaResult::Waiting;
+  sdio_dma_begin();
 #if __CORTEX_M >= 0x07
   SCB_CleanInvalidateDCache_by_Addr(buff, count * 512);
 #endif
@@ -538,7 +615,7 @@ static DRESULT _write_dma(const BYTE *buff, DWORD sector, UINT count)
 #if __CORTEX_M >= 0x07
   SCB_CleanDCache_by_Addr((void *)buff, count * 512);
 #endif
-  dmaResult = DmaResult::Waiting;
+  sdio_dma_begin();
   if (HAL_SD_WriteBlocks_DMA(&sdio, (uint8_t*)buff, sector, count) != HAL_OK) {
     sdio_cancel_dma();
     return RES_ERROR;
@@ -627,6 +704,7 @@ DRESULT sdio_ioctl(BYTE lun, BYTE ctrl, void *buff)
       break;
 
     case CTRL_SYNC:
+      if (sdio_status(lun) & STA_NODISK) return RES_NOTRDY;
       res = recoveryPending || recoveryCardChanged ? RES_ERROR : sdio_wait_ready();
       break;
 
@@ -652,13 +730,13 @@ const diskio_driver_t sdio_diskio_driver = {
 extern "C" void HAL_SD_ErrorCallback(SD_HandleTypeDef *hsd)
 {
   UNUSED(hsd);
-  dmaResult = DmaResult::Error;
+  sdio_dma_complete(DmaResult::Error);
 }
 
 extern "C" void HAL_SD_TxCpltCallback(SD_HandleTypeDef *hsd)
 {
   UNUSED(hsd);
-  if (dmaResult != DmaResult::Error) dmaResult = DmaResult::WriteDone;
+  sdio_dma_complete(DmaResult::WriteDone);
 }
 
 /**
@@ -670,7 +748,7 @@ extern "C" void HAL_SD_TxCpltCallback(SD_HandleTypeDef *hsd)
 extern "C" void HAL_SD_RxCpltCallback(SD_HandleTypeDef *hsd)
 {
   UNUSED(hsd);
-  if (dmaResult != DmaResult::Error) dmaResult = DmaResult::ReadDone;
+  sdio_dma_complete(DmaResult::ReadDone);
 }
 
 #if defined(SDMMC1)

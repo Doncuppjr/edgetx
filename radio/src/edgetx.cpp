@@ -806,7 +806,11 @@ static void checkRTCBattery()
 }
 
 void checkSDfreeStorage() {
-  if(sdIsFull()) {
+  bool full;
+  const auto result = sdCheckFreeSpace(full);
+  if (result != FR_OK) {
+    ALERT(STR_SD_CARD, SDCARD_ERROR(result), AU_ERROR);
+  } else if (full) {
     ALERT(STR_SD_CARD, STR_SDCARD_FULL, AU_ERROR);
   }
 }
@@ -1279,6 +1283,22 @@ void edgeTxClose(uint8_t shutdown)
 
   logsShutdown();
   logsClose();
+#if defined(GUI)
+  if (shutdown) {
+    const auto result = logsTakeCloseError();
+    if (result != FR_OK) {
+#if defined(COLORLCD)
+      auto warning = drawFatalErrorScreen(SDCARD_ERROR(result));
+      MainWindow::instance()->run();
+      sleep_ms(1200);
+      warning->closeWindow();
+#else
+      drawFatalErrorScreen(SDCARD_ERROR(result));
+      sleep_ms(1200);
+#endif
+    }
+  }
+#endif
 
   storageFlushCurrentModel();
 

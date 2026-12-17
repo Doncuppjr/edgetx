@@ -577,6 +577,7 @@ void perMain()
 #endif
 
   handleUsbConnection();
+  if (!usbPluggedInStorageMode()) logsReportCloseError();
 
 #if defined(SHARED_DSC_HEADPHONE_JACK)
   handleJackConnection();
