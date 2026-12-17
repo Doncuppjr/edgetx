@@ -26,6 +26,7 @@
 #include "hal/audio_driver.h"
 
 #include "edgetx.h"
+#include "os/time.h"
 #include "lua/lua_states.h"
 
 #if defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
