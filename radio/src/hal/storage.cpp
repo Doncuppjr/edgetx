@@ -42,8 +42,14 @@
 
 #if defined(DISK_CACHE)
   #include "disk_cache.h"
+  static DSTATUS initializeCachedDisk(BYTE lun)
+  {
+    diskCache.clear();
+    return _STORAGE_DRIVER.initialize(lun);
+  }
+
   const diskio_driver_t disk_cache_shim = {
-    .initialize = _STORAGE_DRIVER.initialize,
+    .initialize = initializeCachedDisk,
     .status = _STORAGE_DRIVER.status,
     .read = disk_cache_read,
     .write = disk_cache_write,

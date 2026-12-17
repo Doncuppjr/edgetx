@@ -76,9 +76,10 @@ static const char* _writeScreenshot()
 {
   char filename[42]; // /SCREENSHOTS/screen-2013-01-01-123540.bmp
 
-  if (sdIsFull()) {
-    return STR_SDCARD_FULL_EXT;
-  }
+  bool full;
+  const auto spaceResult = sdCheckFreeSpace(full);
+  if (spaceResult != FR_OK) return SDCARD_ERROR(spaceResult);
+  if (full) return STR_SDCARD_FULL_EXT;
 
   // check and create folder here
   char* s = strAppend(filename, SCREENSHOTS_PATH);
@@ -187,9 +188,10 @@ static const char* _writeScreenshot()
   UINT written;
   char filename[42]; // /SCREENSHOTS/screen-2013-01-01-123540.bmp
 
-  if (sdIsFull()) {
-    return STR_SDCARD_FULL_EXT;
-  }
+  bool full;
+  const auto spaceResult = sdCheckFreeSpace(full);
+  if (spaceResult != FR_OK) return SDCARD_ERROR(spaceResult);
+  if (full) return STR_SDCARD_FULL_EXT;
 
   // check and create folder here
   strcpy(filename, SCREENSHOTS_PATH);

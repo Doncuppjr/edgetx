@@ -32,13 +32,20 @@
 #include "tasks/mixer_task.h"
 #include "tasks.h"
 
-#if defined(SD_LOGGING_WORKER)
 #include <atomic>
-#endif
 
 FIL g_oLogFile __DMA;
 uint8_t logDelay100ms;
 static tmr10ms_t lastLogTime = 0;
+static std::atomic<FRESULT> logCloseError{FR_OK};
+
+static const char* logSpaceError()
+{
+  bool full;
+  const auto result = sdCheckFreeSpace(full);
+  if (result != FR_OK) return SDCARD_ERROR(result);
+  return full ? STR_SDCARD_FULL_EXT : nullptr;
+}
 
 static timer_handle_t loggingTimer = TIMER_INITIALIZER;
 
@@ -74,8 +81,8 @@ static const char* prepareLogFile()
   auto lock = MutexLock::MakeInstance(&logFileMutex);
   if (!requested || !loggingAllowed()) return nullptr;
   if (!g_oLogFile.obj.fs) {
-    const bool full = sdIsFull();
-    if (const char* error = full ? STR_SDCARD_FULL_EXT : logsOpen()) return error;
+    if (const char* error = logSpaceError()) return error;
+    if (const char* error = logsOpen()) return error;
   }
   // The request can be cancelled while the card is busy writing the header.
   if (!logPeriodMs.load() || !loggingAllowed()) {
@@ -112,9 +119,8 @@ static void loggingWorker()
     } else {
       if (!logFileReady.load() && (!retry || reached(now, retryAt))) {
         if (const char* error = prepareLogFile()) {
-          if (error != shownError)
-            POPUP_WARNING_ON_UI_TASK(error, nullptr);
-          shownError = error;
+          if (error != shownError && POPUP_WARNING_ON_UI_TASK(error, nullptr))
+            shownError = error;
           retryAt = xTaskGetTickCount() + pdMS_TO_TICKS(1000);
           retry = true;
         }
@@ -269,17 +275,30 @@ static void closeLogFile()
 {
 #if defined(SD_LOGGING_WORKER)
   logFileReady.store(false);
-  if (!sdMounted()) g_oLogFile.obj.fs = nullptr;
 #endif
-  if (g_oLogFile.obj.fs && sdMounted()) {
-    const auto result = f_close(&g_oLogFile);
-    if (result != FR_OK) {
-      // close failed, forget file
-      g_oLogFile.obj.fs = nullptr;
-    }
-    lastLogTime = 0;
-  }
+  if (!g_oLogFile.obj.fs) return;
 
+  const auto result = sdMounted() ? f_close(&g_oLogFile) : FR_NOT_READY;
+  if (result != FR_OK) {
+    TRACE("Flight log close failed (%d)", int(result));
+    logCloseError.store(result);
+    g_oLogFile.obj.fs = nullptr;
+  }
+  lastLogTime = 0;
+}
+
+FRESULT logsTakeCloseError()
+{
+  return logCloseError.exchange(FR_OK);
+}
+
+void logsReportCloseError()
+{
+  const auto result = logsTakeCloseError();
+  if (result != FR_OK && !POPUP_WARNING_ON_UI_TASK(STR_LOGS, SDCARD_ERROR(result))) {
+    auto empty = FR_OK;
+    logCloseError.compare_exchange_strong(empty, result);
+  }
 }
 
 void logsShutdown()
@@ -403,7 +422,12 @@ void logsWrite()
     {
     #endif
 
-      bool sdCardFull = sdIsFull();
+      if (const char* spaceError = logSpaceError()) {
+        closeLogFile();
+        if (spaceError != error_displayed && POPUP_WARNING_ON_UI_TASK(spaceError, nullptr))
+          error_displayed = spaceError;
+        return;
+      }
 
       // The worker must have prepared the header before taking any samples.
       // Legacy targets still open their log on the first sample.
@@ -412,7 +436,7 @@ void logsWrite()
         logFileReady.store(false);
         return;
 #else
-        const char *result = sdCardFull ? STR_SDCARD_FULL_EXT : logsOpen();
+        const char *result = logsOpen();
 
         // SD card is full or file open failed
         if (result) {
@@ -423,12 +447,6 @@ void logsWrite()
           return;
         }
 #endif
-      }
-
-      // check at every write cycle
-      if (sdCardFull) {
-        closeLogFile();  // The next attempt will report a full card.
-        return;
       }
 
 #if defined(RTCLOCK)
@@ -520,10 +538,13 @@ void logsWrite()
       div_t qr = div(g_vbat100mV, 10);
       int result = f_printf(&g_oLogFile, "%d.%d\n", abs(qr.quot), abs(qr.rem));
 
-      if (result<0 && !error_displayed) {
-        error_displayed = STR_SDCARD_ERROR;
-        POPUP_WARNING_ON_UI_TASK(STR_SDCARD_ERROR, nullptr);
+      if (result < 0) {
         closeLogFile();
+        if (error_displayed != STR_SDCARD_ERROR &&
+            POPUP_WARNING_ON_UI_TASK(STR_SDCARD_ERROR, nullptr))
+          error_displayed = STR_SDCARD_ERROR;
+      } else {
+        error_displayed = nullptr;
       }
     }
   }

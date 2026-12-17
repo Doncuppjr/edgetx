@@ -445,14 +445,20 @@ uint32_t sdGetSize()
   return (sdGetNoSectors() / 1000000) * BLOCK_SIZE;
 }
 
+static FRESULT sdReadFreeSectors(uint32_t& sectors)
+{
+  DWORD freeClusters;
+  FATFS* fat;
+  const auto result = f_getfree("", &freeClusters, &fat);
+  sectors = result == FR_OK ? freeClusters * fat->csize : 0;
+  return result;
+}
+
 uint32_t sdGetFreeSectors()
 {
-  DWORD nofree = 0;
-  FATFS * fat = nullptr;
-  if (f_getfree("", &nofree, &fat) != FR_OK) {
-    return 0;
-  }
-  return nofree * fat->csize;
+  uint32_t sectors;
+  sdReadFreeSectors(sectors);
+  return sectors;
 }
 
 uint32_t sdGetFreeKB()
@@ -460,7 +466,18 @@ uint32_t sdGetFreeKB()
   return sdGetFreeSectors() * (1024 / BLOCK_SIZE);
 }
 
-bool sdIsFull() { return sdGetFreeKB() < SDCARD_MIN_FREE_SPACE_MB * 1024; }
+FRESULT sdCheckFreeSpace(bool& full)
+{
+  full = false;
+#if !defined(SIMU)
+  if (!SD_CARD_PRESENT()) return FR_NOT_READY;
+#endif
+  uint32_t sectors;
+  const auto result = sdReadFreeSectors(sectors);
+  full = result == FR_OK &&
+         sectors < SDCARD_MIN_FREE_SPACE_MB * (1024 * 1024 / BLOCK_SIZE);
+  return result;
+}
 
 #else  // #if !defined(SIMU) || defined(SIMU_DISKIO)
 
@@ -481,7 +498,11 @@ uint32_t sdGetFreeSectors()
 }
 
 uint32_t sdGetFreeKB() { return SDCARD_MIN_FREE_SPACE_MB * 1024 + 1; }
-bool sdIsFull() { return false; }
+FRESULT sdCheckFreeSpace(bool& full)
+{
+  full = false;
+  return FR_OK;
+}
 
 #endif  // #if !defined(SIMU) || defined(SIMU_DISKIO)
 
@@ -537,6 +558,16 @@ void sdMount()
   }
 }
 
+void sdRetryMount()
+{
+  if (_g_FATFS_init) {
+    // A registered FatFs volume can be remounted through its normal locked API.
+    sdGetFreeSectors();
+  } else {
+    sdMount();
+  }
+}
+
 void sdDone()
 {
   TRACE("sdDone");
@@ -552,9 +583,10 @@ void sdDone()
     f_close(&g_bluetoothFile);
 #endif
 
-    f_mount(nullptr, "", 0);  // unmount SD
   }
 
+  f_mount(nullptr, "", 0);
+  _g_FATFS_init = false;
   storageDeInit();
 }
 

@@ -117,11 +117,12 @@ DSTATUS disk_initialize(BYTE pdrv)
 
   DSTATUS stat = RES_OK;
   auto drive = &_fatfs_drives[pdrv];
-  if (!drive->initialized) {
+  // An initialized slot can lose its media while the driver stays registered.
+  // Honor the driver's current status when FatFs requests a remount.
+  if (!drive->initialized ||
+      (drive->drv->status(drive->lun) & (STA_NOINIT | STA_NODISK))) {
     stat = drive->drv->initialize(drive->lun);
-    if (stat == RES_OK) {
-      drive->initialized = true;
-    }
+    drive->initialized = stat == RES_OK;
   }
 
   return stat;

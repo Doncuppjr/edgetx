@@ -119,10 +119,13 @@ void logsInit();
 void logsClose();
 void logsShutdown();
 void logsResume();
+FRESULT logsTakeCloseError();
+void logsReportCloseError();
 void logsWrite();
 
 void sdInit();
 void sdMount();
+void sdRetryMount();
 void sdDone();
 uint32_t sdMounted();
 
@@ -130,7 +133,7 @@ uint32_t sdGetNoSectors();
 uint32_t sdGetSize();
 uint32_t sdGetFreeSectors();
 uint32_t sdGetFreeKB();
-bool sdIsFull();
+FRESULT sdCheckFreeSpace(bool& full);
 
 const char * sdCheckAndCreateDirectory(const char * path);
 

@@ -26,6 +26,7 @@
 #include "hal/audio_driver.h"
 
 #include "edgetx.h"
+#include "os/time.h"
 #include "lua/lua_states.h"
 
 #if defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
@@ -577,6 +578,7 @@ void perMain()
 #endif
 
   handleUsbConnection();
+  if (!usbPluggedInStorageMode()) logsReportCloseError();
 
 #if defined(SHARED_DSC_HEADPHONE_JACK)
   handleJackConnection();
@@ -614,13 +616,12 @@ void perMain()
   }
 #endif
 
-  if (!usbPlugged() || (getSelectedUsbMode() == USB_UNSELECTED_MODE)) {
-    if (SD_CARD_PRESENT() && !sdMounted())
-      sdMount();
-
-    // In case the SD card is removed during the session
-    if (!SD_CARD_PRESENT()) {
-      // TODO: implement for b/w
+  if (!usbPluggedInStorageMode() && SD_CARD_PRESENT() && !sdMounted()) {
+    static uint32_t lastMountAttempt = 0;
+    const auto now = time_get_ms();
+    if (now - lastMountAttempt >= 1000) {
+      lastMountAttempt = now;
+      sdRetryMount();
     }
   }
 
