@@ -568,8 +568,13 @@ void perMain()
 
   if (!usbPlugged() || (getSelectedUsbMode() == USB_UNSELECTED_MODE)) {
     checkStorageUpdate();
-    initLoggingTimer();  // initialize software timer for logging
+#if !defined(SD_LOGGING_WORKER)
+    initLoggingTimer();
+#endif
   }
+#if defined(SD_LOGGING_WORKER)
+  initLoggingTimer();
+#endif
 
   handleUsbConnection();
 

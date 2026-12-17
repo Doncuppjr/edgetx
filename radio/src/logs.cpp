@@ -30,12 +30,124 @@
 
 #include "os/timer.h"
 #include "tasks/mixer_task.h"
+#include "tasks.h"
+
+#if defined(SD_LOGGING_WORKER)
+#include <atomic>
+#endif
 
 FIL g_oLogFile __DMA;
 uint8_t logDelay100ms;
 static tmr10ms_t lastLogTime = 0;
 
 static timer_handle_t loggingTimer = TIMER_INITIALIZER;
+
+static const char* logsOpen();
+static void closeLogFile();
+
+#if defined(SD_LOGGING_WORKER)
+static mutex_handle_t logFileMutex;
+static task_handle_t loggingTask;
+static TASK_DEFINE_STACK(loggingStack, 1024);
+static constexpr uint32_t LogRequest = 1u;
+static std::atomic<uint32_t> logPeriodMs{0};
+static std::atomic<bool> logFileReady{false};
+static std::atomic<bool> loggingClosing{false};
+
+static void requestLogPeriod(uint32_t period)
+{
+  if (loggingTask._rtos_handle && logPeriodMs.exchange(period) != period)
+    xTaskNotify(loggingTask._rtos_handle, LogRequest, eSetBits);
+}
+#endif
+
+#if defined(SD_LOGGING_WORKER)
+static bool loggingAllowed()
+{
+  if (loggingClosing.load() || !mixerTaskRunning() || !sdMounted()) return false;
+  return !usbPlugged() && isFunctionActive(FUNCTION_LOGS) && logDelay100ms > 0;
+}
+
+static const char* prepareLogFile()
+{
+  const uint32_t requested = logPeriodMs.load();
+  auto lock = MutexLock::MakeInstance(&logFileMutex);
+  if (!requested || !loggingAllowed()) return nullptr;
+  if (!g_oLogFile.obj.fs) {
+    const bool full = sdIsFull();
+    if (const char* error = full ? STR_SDCARD_FULL_EXT : logsOpen()) return error;
+  }
+  // The request can be cancelled while the card is busy writing the header.
+  if (!logPeriodMs.load() || !loggingAllowed()) {
+    closeLogFile();
+    return nullptr;
+  }
+  logFileReady.store(true);
+  return nullptr;
+}
+
+static void loggingWorker()
+{
+  TickType_t period = 0;
+  TickType_t next = 0;
+  TickType_t retryAt = 0;
+  bool retry = false;
+  const char* shownError = nullptr;
+  auto reached = [](TickType_t now, TickType_t deadline) {
+    return static_cast<int32_t>(now - deadline) >= 0;
+  };
+
+  for (;;) {
+    const auto requested = loggingAllowed() ? pdMS_TO_TICKS(logPeriodMs.load()) : 0;
+    TickType_t now = xTaskGetTickCount();
+    TickType_t wait = portMAX_DELAY;
+    if (!requested) {
+      if (logFileReady.load()) {
+        auto lock = MutexLock::MakeInstance(&logFileMutex);
+        closeLogFile();
+      }
+      period = 0;
+      retry = false;
+      shownError = nullptr;
+    } else {
+      if (!logFileReady.load() && (!retry || reached(now, retryAt))) {
+        if (const char* error = prepareLogFile()) {
+          if (error != shownError)
+            POPUP_WARNING_ON_UI_TASK(error, nullptr);
+          shownError = error;
+          retryAt = xTaskGetTickCount() + pdMS_TO_TICKS(1000);
+          retry = true;
+        }
+        period = 0;
+        now = xTaskGetTickCount();
+      }
+      if (logFileReady.load()) {
+        retry = false;
+        shownError = nullptr;
+        if (requested != period) {
+          // Begin a new cadence after the file and its schema are ready.
+          period = requested;
+          next = now + period;
+        } else if (reached(now, next)) {
+          const TickType_t due = (now - next) / period + 1;
+          next += due * period;
+          // A late write can sample current values once. It cannot recreate
+          // channel and telemetry state from expired deadlines.
+          DEBUG_TIMER_START(debugTimerLoggingWakeup);
+          logsWrite();
+          DEBUG_TIMER_STOP(debugTimerLoggingWakeup);
+          continue;
+        }
+        wait = next - now;
+      } else {
+        wait = retry && !reached(now, retryAt) ? retryAt - now : 1;
+      }
+    }
+
+    xTaskNotifyWait(0, UINT32_MAX, nullptr, wait);
+  }
+}
+#endif
 
 static void loggingTimerCb(timer_handle_t* timer)
 {
@@ -65,6 +177,9 @@ bool loggingTimerIsRunning()
 
 void initLoggingTimer()
 {  // called cyclically by main.cpp:perMain()
+#if defined(SD_LOGGING_WORKER)
+  requestLogPeriod(loggingAllowed() ? logDelay100ms * 100u : 0);
+#else
   static uint8_t logDelay100msOld = 0;
 
   if(!timer_is_active(&loggingTimer)) {                         // log Timer not running
@@ -79,9 +194,10 @@ void initLoggingTimer()
       }
     }
   }
+#endif
 }
 
-void writeHeader();
+static int writeHeader();
 
 int getSwitchState(uint8_t swtch) {
   int value = getValue(MIXSRC_FIRST_SWITCH + swtch);
@@ -90,16 +206,22 @@ int getSwitchState(uint8_t swtch) {
 
 void logsInit()
 {
+#if defined(SD_LOGGING_WORKER)
+  if (!loggingTask._rtos_handle) {
+    mutex_create(&logFileMutex);
+    // Keep logging below the timer service and mixer, with a runnable share
+    // when the menus are continuously active.
+    task_create(&loggingTask, loggingWorker, "sd logs", loggingStack, 1024,
+                MENUS_TASK_PRIO);
+  }
+#endif
   memset(&g_oLogFile, 0, sizeof(g_oLogFile));
 }
 
-const char * logsOpen()
+static const char * logsOpen()
 {
   if (!sdMounted())
     return STR_NO_SDCARD;
-
-  // Determine and set log file filename
-  FRESULT result;
 
   // /LOGS/modelnamexxxxxx_YYYY-MM-DD-HHMMSS.log
   char filename[sizeof(LOGS_PATH) + LEN_MODEL_NAME + 18 + 4 + 1];
@@ -130,22 +252,28 @@ const char * logsOpen()
 
   strAppend(tmp, LOGS_EXT);
 
-  result = f_open(&g_oLogFile, filename, FA_OPEN_ALWAYS | FA_WRITE | FA_OPEN_APPEND);
+  const FRESULT result = f_open(&g_oLogFile, filename, FA_OPEN_ALWAYS | FA_WRITE | FA_OPEN_APPEND);
   if (result != FR_OK) {
     return SDCARD_ERROR(result);
   }
 
-  if (f_size(&g_oLogFile) == 0) {
-    writeHeader();
+  if (f_size(&g_oLogFile) == 0 && writeHeader() < 0) {
+    closeLogFile();
+    return STR_SDCARD_ERROR;
   }
 
   return nullptr;
 }
 
-void logsClose()
+static void closeLogFile()
 {
+#if defined(SD_LOGGING_WORKER)
+  logFileReady.store(false);
+  if (!sdMounted()) g_oLogFile.obj.fs = nullptr;
+#endif
   if (g_oLogFile.obj.fs && sdMounted()) {
-    if (f_close(&g_oLogFile) != FR_OK) {
+    const auto result = f_close(&g_oLogFile);
+    if (result != FR_OK) {
       // close failed, forget file
       g_oLogFile.obj.fs = nullptr;
     }
@@ -154,7 +282,28 @@ void logsClose()
 
 }
 
-void writeHeader()
+void logsShutdown()
+{
+#if defined(SD_LOGGING_WORKER)
+  loggingClosing.store(true);
+  requestLogPeriod(0);
+#endif
+}
+
+void logsClose()
+{
+#if defined(SD_LOGGING_WORKER)
+  if (loggingTask._rtos_handle) {
+    requestLogPeriod(0);
+    auto lock = MutexLock::MakeInstance(&logFileMutex);
+    closeLogFile();
+    return;
+  }
+#endif
+  closeLogFile();
+}
+
+static int writeHeader()
 {
 #if defined(RTCLOCK)
   f_puts("Date,Time,", &g_oLogFile);
@@ -213,7 +362,7 @@ void writeHeader()
     f_printf(&g_oLogFile, "CH%d(us),", channel+1);
   }
 
-  f_puts("TxBat(V)\n", &g_oLogFile);
+  return f_puts("TxBat(V)\n", &g_oLogFile);
 }
 
 uint32_t getLogicalSwitchesStates(uint8_t first)
@@ -227,6 +376,11 @@ uint32_t getLogicalSwitchesStates(uint8_t first)
 
 void logsWrite()
 {
+#if defined(SD_LOGGING_WORKER)
+  auto lock = MutexLock::MakeInstance(&logFileMutex);
+  if (loggingClosing.load()) return;
+  if (!logPeriodMs.load() || !logFileReady.load() || !loggingAllowed()) return;
+#endif
   static const char * error_displayed = nullptr;
 
   if (!sdMounted()) {
@@ -244,8 +398,13 @@ void logsWrite()
 
       bool sdCardFull = sdIsFull();
 
-      // check if file needs to be opened
+      // The worker must have prepared the header before taking any samples.
+      // Legacy targets still open their log on the first sample.
       if (!g_oLogFile.obj.fs) {
+#if defined(SD_LOGGING_WORKER)
+        logFileReady.store(false);
+        return;
+#else
         const char *result = sdCardFull ? STR_SDCARD_FULL_EXT : logsOpen();
 
         // SD card is full or file open failed
@@ -256,13 +415,12 @@ void logsWrite()
           }
           return;
         }
+#endif
       }
 
       // check at every write cycle
       if (sdCardFull) {
-        logsClose();  // timer is still running and code above will try to
-                      // open the file again but will fail with error
-                      // which will trigger the warning popup
+        closeLogFile();  // The next attempt will report a full card.
         return;
       }
 
@@ -358,16 +516,16 @@ void logsWrite()
       if (result<0 && !error_displayed) {
         error_displayed = STR_SDCARD_ERROR;
         POPUP_WARNING_ON_UI_TASK(STR_SDCARD_ERROR, nullptr);
-        logsClose();
+        closeLogFile();
       }
     }
   }
   else {
     error_displayed = nullptr;
-    logsClose();
+    closeLogFile();
     
-    #if !defined(SIMU)
+#if !defined(SD_LOGGING_WORKER) && !defined(SIMU)
     loggingTimerStop();
-    #endif
+#endif
   }
 }

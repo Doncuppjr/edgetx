@@ -111,8 +111,13 @@ const char YAMLFILE_CHECKSUM_TAG_NAME[] = "checksum";
   strcat(&filename[sizeof(path)], ext)
 
 extern uint8_t logDelay100ms;
+#if defined(FREE_RTOS) && defined(STM32H7) && !defined(SIMU)
+#define SD_LOGGING_WORKER
+#endif
+
 void logsInit();
 void logsClose();
+void logsShutdown();
 void logsWrite();
 
 void sdInit();

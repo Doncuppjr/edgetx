@@ -1277,6 +1277,7 @@ void edgeTxClose(uint8_t shutdown)
 #endif
   }
 
+  logsShutdown();
   logsClose();
 
   storageFlushCurrentModel();
