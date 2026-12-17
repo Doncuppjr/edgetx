@@ -37,6 +37,7 @@
 // #include "delays_driver.h"
 #include "debug.h"
 
+#include <atomic>
 #include <string.h>
 
 #if defined(FREE_RTOS) && defined(SDMMC1)
@@ -239,7 +240,9 @@ static void sdio_dma_complete(DmaResult result)
 }
 static bool recoveryPending = false;
 static bool recoveryCardChanged = false;
-static bool cardInitialized = false;
+static std::atomic<bool> mediaNeedsInit{false};
+static DSTATUS sdio_status(BYTE lun);
+static void sdio_reset_controller();
 static uint32_t recoveryCid[4];
 
 
@@ -377,7 +380,9 @@ static DSTATUS sdio_initialize(BYTE lun)
 {
   recoveryPending = false;
   recoveryCardChanged = false;
-  cardInitialized = false;
+  const auto status = sdio_status(lun);
+  if (status & STA_NODISK) return STA_NODISK | STA_NOINIT;
+  if ((status & STA_NOINIT) && sdio.Instance) sdio_reset_controller();
 #if defined(SD2_PRESENT_GPIO)
   /* Define active SD */
   // SD_SDIO2_ONLY: no internal SDMMC1 to fall back to, always use the reader
@@ -404,7 +409,7 @@ static DSTATUS sdio_initialize(BYTE lun)
 #endif
 
   const auto result = sdio_initialize_card();
-  cardInitialized = result == RES_OK;
+  if (result == RES_OK) mediaNeedsInit.store(false);
   return result;
 }
 
@@ -490,20 +495,17 @@ static DSTATUS sdio_status(BYTE lun)
   }
 #endif
 
-  if ((stat & STA_NODISK) && cardInitialized && !recoveryPending && !recoveryCardChanged) {
-    memcpy(recoveryCid, sdio.CID, sizeof(recoveryCid));
-    recoveryPending = true;
-  }
+  // FatFs must invalidate open handles and reread the volume after reinsertion.
+  if (stat & STA_NODISK) mediaNeedsInit.store(true);
+  if (mediaNeedsInit.load()) stat |= STA_NOINIT;
   return stat;
 }
 
-static void sdio_cancel_dma()
+static void sdio_reset_controller()
 {
 #if defined(FREE_RTOS) && defined(SDMMC1)
   dmaTaskWaiting = false;
 #endif
-  memcpy(recoveryCid, sdio.CID, sizeof(recoveryCid));
-  recoveryPending = true;
   NVIC_DisableIRQ(currentSD.IRQn);
 #if defined(SDMMC1)
   // HAL_SD_Abort can wait for the card using the peripheral's data timeout.
@@ -532,15 +534,25 @@ static void sdio_cancel_dma()
   NVIC_ClearPendingIRQ(currentSD.IRQn);
 }
 
+static void sdio_cancel_dma()
+{
+  memcpy(recoveryCid, sdio.CID, sizeof(recoveryCid));
+  recoveryPending = true;
+  sdio_reset_controller();
+}
+
 static DRESULT sdio_prepare(BYTE lun)
 {
-  if (sdio_status(lun) & STA_NODISK || recoveryCardChanged) return RES_NOTRDY;
+  if (sdio_status(lun) & STA_NOINIT || recoveryCardChanged) return RES_NOTRDY;
   if (recoveryPending) {
     // Recover the active controller without switching slots under a mounted FS.
     if (sdio_initialize_card() != RES_OK) return RES_NOTRDY;
     recoveryPending = false;
     recoveryCardChanged = memcmp(recoveryCid, sdio.CID, sizeof(recoveryCid)) != 0;
-    if (recoveryCardChanged) return RES_NOTRDY;
+    if (recoveryCardChanged) {
+      mediaNeedsInit.store(true);
+      return RES_NOTRDY;
+    }
   }
   return sdio_wait_ready();
 }
@@ -704,7 +716,7 @@ DRESULT sdio_ioctl(BYTE lun, BYTE ctrl, void *buff)
       break;
 
     case CTRL_SYNC:
-      if (sdio_status(lun) & STA_NODISK) return RES_NOTRDY;
+      if (sdio_status(lun) & STA_NOINIT) return RES_NOTRDY;
       res = recoveryPending || recoveryCardChanged ? RES_ERROR : sdio_wait_ready();
       break;
 

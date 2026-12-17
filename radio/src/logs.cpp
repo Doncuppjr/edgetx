@@ -119,9 +119,8 @@ static void loggingWorker()
     } else {
       if (!logFileReady.load() && (!retry || reached(now, retryAt))) {
         if (const char* error = prepareLogFile()) {
-          if (error != shownError)
-            POPUP_WARNING_ON_UI_TASK(error, nullptr);
-          shownError = error;
+          if (error != shownError && POPUP_WARNING_ON_UI_TASK(error, nullptr))
+            shownError = error;
           retryAt = xTaskGetTickCount() + pdMS_TO_TICKS(1000);
           retry = true;
         }

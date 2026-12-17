@@ -125,6 +125,7 @@ void logsWrite();
 
 void sdInit();
 void sdMount();
+void sdRetryMount();
 void sdDone();
 uint32_t sdMounted();
 

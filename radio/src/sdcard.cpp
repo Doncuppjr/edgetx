@@ -558,6 +558,16 @@ void sdMount()
   }
 }
 
+void sdRetryMount()
+{
+  if (_g_FATFS_init) {
+    // A registered FatFs volume can be remounted through its normal locked API.
+    sdGetFreeSectors();
+  } else {
+    sdMount();
+  }
+}
+
 void sdDone()
 {
   TRACE("sdDone");
@@ -573,9 +583,10 @@ void sdDone()
     f_close(&g_bluetoothFile);
 #endif
 
-    f_mount(nullptr, "", 0);  // unmount SD
   }
 
+  f_mount(nullptr, "", 0);
+  _g_FATFS_init = false;
   storageDeInit();
 }
 
