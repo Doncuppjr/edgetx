@@ -49,6 +49,9 @@ int  usbPlugged();
 void usbInit();
 void usbStart();
 void usbStop();
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+void usbDisconnectForReset();
+#endif
 bool usbStarted();
 bool usbPluggedInStorageMode();
 bool usbPluggedInJoystickMode();

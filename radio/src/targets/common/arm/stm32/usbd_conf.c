@@ -45,6 +45,13 @@
 /* USER CODE END PV */
 
 PCD_HandleTypeDef hpcd_USB_OTG;
+
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+void usbSoftDisconnect(void)
+{
+  HAL_PCD_DevDisconnect(&hpcd_USB_OTG);
+}
+#endif
 void Error_Handler(void){}
 
 /* External functions --------------------------------------------------------*/

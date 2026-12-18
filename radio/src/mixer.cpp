@@ -517,6 +517,16 @@ getvalue_t _getValue(mixsrc_t i, bool* valid)
 #endif
   }
 
+#if defined(PCBTX16SMK3)
+  else if (i >= MIXSRC_HEAD_YAW && i <= MIXSRC_HEAD_ROLL) {
+#if defined(UART4_POSE_AUDIO_BENCH)
+    if (bluetooth.headTrackingValid())
+      return bluetooth.headTrackingValue(i - MIXSRC_HEAD_YAW);
+#endif
+    if (valid) *valid = false;
+    return 0;
+  }
+#endif
   else if (i == MIXSRC_TX_VOLTAGE) {
     return g_vbat100mV;
 #if defined(MODULE_BATTERY_SENSOR)

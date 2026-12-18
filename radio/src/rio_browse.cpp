@@ -1,0 +1,1156 @@
+/*
+ * Copyright (C) EdgeTX
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+#include "edgetx.h"
+#include "bluetooth_driver.h"
+#include "storage/modelslist.h"
+#include "strhelpers.h"
+#include "curves.h"
+#include "gui/gui_common.h"
+#include "gvars.h"
+#include "os/time.h"
+#include "telemetry/telemetry_sensors.h"
+#include "mixes.h"
+#include "pulses/modules_helpers.h"
+#include "tasks/mixer_task.h"
+
+namespace {
+
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry };
+constexpr unsigned RowsPerRead = 12;
+constexpr unsigned FragmentBytes = 13;
+constexpr uint16_t MixSpecOffset = 0x8000;
+constexpr uint16_t MixChoiceOffset = 0x4000;
+constexpr uint16_t CurveChoiceOffset = MixSpecOffset | MixChoiceOffset;
+constexpr uint16_t SwitchChoices = 0x2000;
+constexpr uint16_t ChoiceIndexMask = 0x1fff;
+constexpr uint16_t InvertedChoice = 0x8000;
+constexpr uint8_t MixFieldEdit = 0x40;
+constexpr uint8_t OutputFieldEdit = 0xc0;
+constexpr uint8_t SensorFieldEdit = 0x20;
+constexpr uint16_t SensorAddQuery = 0x80ff;
+constexpr uint16_t SensorChoiceQuery = 0x4000;
+constexpr char sensorLabelAlphabet[] =
+    " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-";
+
+enum SensorField : uint8_t {
+  SensorCreate = 1, SensorType, SensorFormula, SensorUnit, SensorPrecision,
+  SensorRatio, SensorOffset, SensorLogs, SensorAutoOffset, SensorFilter,
+  SensorPositive, SensorPersistent, SensorSource1, SensorSource2,
+  SensorSource3, SensorSource4, SensorId, SensorInstance, SensorCell,
+  SensorDelete, SensorName
+};
+enum SensorChoices : uint8_t { Formulas, Units, Arithmetic, Cells, Gps, Altitude, SingleSensor, CellIndex };
+
+int sensorFocus = -1;
+uint32_t sensorFocusRevision = 0;
+unsigned sensorLiveFirst = 0, sensorLiveEnd = 0, sensorLiveNext = 0;
+char sensorModelFile[LEN_MODEL_FILENAME + 1] = {};
+tmr10ms_t sensorLiveSent = 0;
+static_assert(MAX_TELEMETRY_SENSORS <= 128 && TELEM_LABEL_LEN == 4);
+
+enum OutputField : uint8_t { Minimum = 1, Maximum, Subtrim, Reverse };
+
+enum MixField : uint8_t {
+  Source = 1, Switch, CurveType, CurveValue, Multiplex, FlightModes, Trim, Warning,
+  DelayPrecision, DelayUp, DelayDown, SlowPrecision, SlowUp, SlowDown,
+  WeightSource, OffsetSource, CurveSource
+};
+
+int previewSlot = -1;
+uint8_t previewPage = 0;
+char previewFile[LEN_MODEL_FILENAME + 1] = {};
+tmr10ms_t previewSent = 0;
+
+// Length-prefixed fields retain EdgeTX's labels, while the phone chooses the layout.
+struct Row {
+  uint8_t bytes[240];
+  uint8_t length = 0;
+
+  void add(const char* value, size_t limit = 21)
+  {
+    const size_t capacity = sizeof(bytes) - length;
+    if (!capacity) return;
+    size_t n = strnlen(value, std::min(limit, capacity - 1));
+    size_t lead = n;
+    while (lead && (uint8_t(value[lead - 1]) & 0xc0) == 0x80) --lead;
+    if (lead) {
+      const auto byte = uint8_t(value[lead - 1]);
+      const unsigned span = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+      if (n - lead + 1 < span) n = lead - 1;
+    }
+    bytes[length++] = n;
+    memcpy(bytes + length, value, n);
+    length += n;
+  }
+
+  void signedNumber(int value)
+  {
+    char text[12];
+    snprintf(text, sizeof(text), "%d", value);
+    add(text);
+  }
+
+  void number(unsigned value)
+  {
+    char text[12];
+    snprintf(text, sizeof(text), "%u", value);
+    add(text);
+  }
+};
+
+struct Browse {
+  uint8_t token = 0;
+  uint8_t page = 0;
+  uint8_t count = 0;
+  uint8_t position = 0;
+  uint8_t status = 0;
+  uint16_t next = 0;
+  char activeFile[LEN_MODEL_FILENAME + 1] = {};
+  tmr10ms_t started = 0;
+  Row row;
+  uint16_t mixQuery = 0;
+  uint16_t sensorQuery = 0;
+  uint16_t first = 0;
+};
+
+Browse browse;
+
+constexpr bool isInputPercent(int value) { return value >= -100 && value <= 100; }
+
+struct MixerExclusion {
+  MixerExclusion() { mixerTaskLock(); }
+  ~MixerExclusion() { mixerTaskUnlock(); }
+};
+
+SourceNumVal sourceNumber(uint16_t raw)
+{
+  SourceNumVal value;
+  value.rawValue = raw;
+  return value;
+}
+
+uint16_t choiceId(int value)
+{
+  return abs(value) | (value < 0 ? InvertedChoice : 0);
+}
+
+int choiceValue(uint16_t id)
+{
+  const int value = id & ChoiceIndexMask;
+  return id & InvertedChoice ? -value : value;
+}
+
+constexpr int KeepInputPercent = 127;
+constexpr int KeepMixPercent = 511;
+constexpr uint8_t MixEditFlag = 0x80;
+constexpr uint8_t MixSlotMask = 0x3f;
+constexpr uint32_t MixRevisionMask = 0x0fffffffu;
+static_assert(MAX_MIXERS <= MixSlotMask + 1);
+static_assert(MAX_EXPOS <= MixEditFlag);
+
+template <typename Line>
+uint32_t rowRevision(const Line& line, uint8_t index)
+{
+  // Changes to the active filename, slot or line invalidate a phone snapshot.
+  uint32_t revision = (2166136261u ^ index) * 16777619u;
+  for (char byte : g_eeGeneral.currModelFilename)
+    revision = (revision ^ uint8_t(byte)) * 16777619u;
+  const auto* bytes = reinterpret_cast<const uint8_t*>(&line);
+  for (unsigned i = 0; i < sizeof(line); ++i)
+    revision = (revision ^ bytes[i]) * 16777619u;
+  return revision;
+}
+
+bool modelMayBeLive()
+{
+  if (TELEMETRY_STREAMING()) return true;
+  for (unsigned module = 0; module < NUM_MODULES; ++module) {
+    if (moduleState[module].mode == MODULE_MODE_BIND ||
+        moduleState[module].mode == MODULE_MODE_RANGECHECK) return true;
+  }
+  return false;
+}
+
+enum EditResult : uint8_t { Applied, Stale, Invalid, Live };
+
+template <typename Line>
+EditResult applyLineEdit(Line& line, bool available, uint8_t index, uint32_t revision,
+                         uint32_t mask, int weight, int offset, int keep, bool& changed)
+{
+  if (!available || (rowRevision(line, index) & mask) != revision) return Stale;
+  if ((weight != keep && sourceNumber(line.weight).isSource) ||
+      (offset != keep && sourceNumber(line.offset).isSource)) return Invalid;
+  if (weight != keep && weight != sourceNumber(line.weight).value) {
+    line.weight = makeSourceNumVal(weight);
+    changed = true;
+  }
+  if (offset != keep && offset != sourceNumber(line.offset).value) {
+    line.offset = makeSourceNumVal(offset);
+    changed = true;
+  }
+  return Applied;
+}
+
+bool mixHasMultiplex(unsigned index, const MixData& line)
+{
+  return index > 0 && mixAddress(index - 1)->destCh == line.destCh;
+}
+
+unsigned maxMixCurveType()
+{
+  return modelCurvesEnabled() ? CURVE_REF_CUSTOM : CURVE_REF_FUNC;
+}
+
+unsigned mixFlightModeMask()
+{
+  return modelFMEnabled() ? (1u << MAX_FLIGHT_MODES) - 1 : 0;
+}
+
+bool mixChoiceAvailable(uint16_t id, bool switches)
+{
+  if (id & ~(ChoiceIndexMask | InvertedChoice)) return false;
+  const int value = choiceValue(id);
+  if (switches)
+    return value >= SWSRC_FIRST_IN_MIXES && value <= SWSRC_LAST_IN_MIXES &&
+           isSwitchAvailableInMixes(value);
+  return abs(value) >= MIXSRC_FIRST && abs(value) <= MIXSRC_LAST && isSourceAvailable(value);
+}
+
+bool setMixField(MixData& line, unsigned index, MixField field, uint16_t value)
+{
+  const auto signedValue = int16_t(value);
+  switch (field) {
+    case Source:
+      if (!mixChoiceAvailable(value, false)) return false;
+      line.srcRaw = choiceValue(value);
+      return true;
+    case Switch:
+      if (!mixChoiceAvailable(value, true) || (value == InvertedChoice)) return false;
+      line.swtch = choiceValue(value);
+      return true;
+    case WeightSource:
+    case OffsetSource:
+    case CurveSource: {
+      if (field == CurveSource && line.curve.type > CURVE_REF_EXPO) return false;
+      uint16_t target = field == WeightSource ? line.weight :
+                        field == OffsetSource ? line.offset : line.curve.value;
+      if (!value) {
+        if (sourceNumber(target).isSource) target = 0;
+      } else {
+        if (!mixChoiceAvailable(value, false)) return false;
+        target = makeSourceNumVal(choiceValue(value), true);
+      }
+      if (field == WeightSource) line.weight = target;
+      else if (field == OffsetSource) line.offset = target;
+      else line.curve.value = target;
+      return true;
+    }
+    case CurveType:
+      if (value > maxMixCurveType()) return false;
+      if (line.curve.type != value) {
+        line.curve.type = value;
+        line.curve.value = 0;
+      }
+      return true;
+    case CurveValue:
+      if (sourceNumber(line.curve.value).isSource) return false;
+      if (line.curve.type == CURVE_REF_CUSTOM) {
+        if (!modelCurvesEnabled() || signedValue < -MAX_CURVES || signedValue > MAX_CURVES) return false;
+      } else if (line.curve.type == CURVE_REF_FUNC) {
+        if (value >= CURVE_BASE) return false;
+      } else if (signedValue < -100 || signedValue > 100) return false;
+      line.curve.value = makeSourceNumVal(signedValue);
+      return true;
+    case Multiplex:
+      if (!mixHasMultiplex(index, line) || value > 2) return false;
+      line.mltpx = value;
+      return true;
+    case FlightModes:
+      if (!mixFlightModeMask() || (value & ~mixFlightModeMask())) return false;
+      line.flightModes = (line.flightModes & ~mixFlightModeMask()) | value;
+      return true;
+    case Trim:
+      if (value > 1) return false;
+      line.carryTrim = !value;
+      return true;
+    case Warning:
+      if (value > 3) return false;
+      line.mixWarn = value;
+      return true;
+    case DelayPrecision:
+      if (value > 1) return false;
+      line.delayPrec = value;
+      return true;
+    case SlowPrecision:
+      if (value > 1) return false;
+      line.speedPrec = value;
+      return true;
+    case DelayUp:
+    case DelayDown:
+    case SlowUp:
+    case SlowDown:
+      if (value > DELAY_MAX) return false;
+      if (field == DelayUp) line.delayUp = value;
+      else if (field == DelayDown) line.delayDown = value;
+      else if (field == SlowUp) line.speedUp = value;
+      else line.speedDown = value;
+      return true;
+  }
+  return false;
+}
+
+uint8_t applyMixFieldEdit(const uint8_t (&request)[7])
+{
+  const uint8_t index = request[0] & MixSlotMask;
+  const uint16_t value = uint16_t(request[2]) | (uint16_t(request[3]) << 8);
+  const uint32_t revision = uint32_t(request[4]) | (uint32_t(request[5]) << 8) |
+                            (uint32_t(request[6]) << 16);
+  bool changed;
+  {
+    MixerExclusion lock;
+    if (modelMayBeLive()) return Live;
+    if (index >= MAX_MIXERS) return Stale;
+    auto& line = *mixAddress(index);
+    const auto original = rowRevision(line, index);
+    if (!line.srcRaw || (original & 0xffffff) != revision) return Stale;
+    if (!setMixField(line, index, MixField(request[1]), value)) return Invalid;
+    changed = original != rowRevision(line, index);
+  }
+  if (changed) storageDirty(EE_MODEL);
+  return Applied;
+}
+
+uint32_t outputRevision(const LimitData& output, uint8_t index)
+{
+  return ((rowRevision(output, index) ^ unsigned(g_model.extendedLimits)) * 16777619u) & 0xffffffu;
+}
+
+uint8_t applyOutputFieldEdit(const uint8_t (&request)[7])
+{
+  const auto index = request[0] & MixSlotMask;
+  const int value = int16_t(uint16_t(request[2]) | (uint16_t(request[3]) << 8));
+  const uint32_t revision = uint32_t(request[4]) | (uint32_t(request[5]) << 8) |
+                            (uint32_t(request[6]) << 16);
+  bool changed;
+  {
+    MixerExclusion lock;
+    if (modelMayBeLive()) return Live;
+    if (index >= MAX_OUTPUT_CHANNELS) return Stale;
+    auto& output = *limitAddress(index);
+    if (outputRevision(output, index) != revision) return Stale;
+    const int limit = outputEndpointLimit(g_model.extendedLimits);
+    switch (OutputField(request[1])) {
+      case Minimum:
+        if (GV_IS_GV_VALUE(output.min) || value < -limit || value > 0) return Invalid;
+        output.min = value + LIMIT_STD_MAX;
+        break;
+      case Maximum:
+        if (GV_IS_GV_VALUE(output.max) || value < 0 || value > limit) return Invalid;
+        output.max = value - LIMIT_STD_MAX;
+        break;
+      case Subtrim:
+        if (GV_IS_GV_VALUE(output.offset) || value < -LIMIT_STD_MAX || value > LIMIT_STD_MAX) return Invalid;
+        output.offset = value;
+        break;
+      case Reverse:
+        if (value < 0 || value > 1) return Invalid;
+        output.revert = value;
+        break;
+      default: return Invalid;
+    }
+    changed = revision != outputRevision(output, index);
+  }
+  if (changed) storageDirty(EE_MODEL);
+  return Applied;
+}
+
+uint32_t sensorFlags(const TelemetrySensor& sensor)
+{
+  uint32_t flags = 0;
+  const auto add = [&](SensorField field) { flags |= 1u << field; };
+  const bool calc = sensor.type == TELEM_TYPE_CALCULATED;
+  const bool config = sensor.isConfigurable();
+  if (!sensor.isAvailable()) return 1u << SensorCreate;
+  add(SensorName);
+  add(SensorType);
+  add(SensorLogs);
+  add(SensorDelete);
+  if (calc) {
+    add(SensorFormula);
+    add(SensorPersistent);
+    if (sensor.formula <= TELEM_FORMULA_MULTIPLY && sensor.unit < UNIT_FIRST_VIRTUAL) {
+      add(SensorSource1);
+      add(SensorSource2);
+      if (sensor.formula != TELEM_FORMULA_MULTIPLY) {
+        add(SensorSource3);
+        add(SensorSource4);
+      }
+    } else if (sensor.formula >= TELEM_FORMULA_TOTALIZE) {
+      add(SensorSource1);
+      if (sensor.formula == TELEM_FORMULA_CELL) add(SensorCell);
+      if (sensor.formula == TELEM_FORMULA_DIST) add(SensorSource2);
+    }
+  } else {
+    add(SensorId);
+    add(SensorInstance);
+    if (sensor.unit < UNIT_FIRST_VIRTUAL) add(SensorRatio);
+    if (sensor.unit != UNIT_GPS && sensor.unit != UNIT_DATETIME && sensor.unit != UNIT_CELLS)
+      add(SensorOffset);
+  }
+  if (config || (calc && sensor.formula == TELEM_FORMULA_DIST)) add(SensorUnit);
+  if (sensor.isPrecConfigurable()) add(SensorPrecision);
+  if (config) {
+    add(SensorFilter);
+    add(SensorPositive);
+    if (sensor.unit != UNIT_RPMS) add(SensorAutoOffset);
+  }
+  return flags;
+}
+
+SensorChoices sensorSourceKind(const TelemetrySensor& sensor, unsigned parameter)
+{
+  switch (sensor.formula) {
+    case TELEM_FORMULA_CELL: return Cells;
+    case TELEM_FORMULA_DIST: return parameter == 0 ? Gps : Altitude;
+    case TELEM_FORMULA_TOTALIZE:
+    case TELEM_FORMULA_CONSUMPTION: return SingleSensor;
+    default: return Arithmetic;
+  }
+}
+
+int sensorSource(const TelemetrySensor& sensor, unsigned parameter)
+{
+  switch (sensorSourceKind(sensor, parameter)) {
+    case Cells: return sensor.cell.source;
+    case Gps: return sensor.dist.gps;
+    case Altitude: return sensor.dist.alt;
+    case SingleSensor: return sensor.consumption.source;
+    default: return sensor.calc.sources[parameter];
+  }
+}
+
+bool sensorWouldCycle(unsigned index, unsigned dependency)
+{
+  // Follow configured sensor references with a bounded work list. GVars
+  // terminate a branch and each sensor is queued only once.
+  bool visited[MAX_TELEMETRY_SENSORS] = {};
+  uint8_t pending[MAX_TELEMETRY_SENSORS];
+  unsigned count = 0;
+  auto queue = [&](int source) {
+    const auto id = unsigned(abs(source));
+    if (id && id <= MAX_TELEMETRY_SENSORS && !visited[id - 1]) {
+      visited[id - 1] = true;
+      pending[count++] = id - 1;
+    }
+  };
+  queue(dependency + 1);
+  while (count) {
+    const auto next = pending[--count];
+    if (next == index) return true;
+    const auto& sensor = g_model.telemetrySensors[next];
+    if (sensor.type != TELEM_TYPE_CALCULATED || !sensor.isAvailable()) continue;
+    const auto flags = sensorFlags(sensor);
+    for (unsigned i = 0; i < 4; ++i)
+      if (flags & (1u << (SensorSource1 + i))) queue(sensorSource(sensor, i));
+  }
+  return false;
+}
+
+bool validSensorSource(unsigned index, SensorChoices kind, int source)
+{
+  if (source == 0) return true;
+  if (source < -127 || source > 127 || (source < 0 && kind != Arithmetic)) return false;
+  if (unsigned(abs(source)) > MAX_TELEMETRY_SENSORS)
+    return false;
+  const int id = abs(source);
+  if (!isSensorAvailable(id) || sensorWouldCycle(index, id - 1)) return false;
+  switch (kind) {
+    case Cells: return isCellsSensor(id);
+    case Gps: return isGPSSensor(id);
+    case Altitude: return isAltSensor(id);
+    default: return true;
+  }
+}
+
+uint8_t applySensorFieldEdit(const uint8_t (&request)[7])
+{
+  const auto index = unsigned(request[0] & MixSlotMask) | ((request[1] & 0x80u) >> 1);
+  const auto field = SensorField(request[1] & 0x1f);
+  const auto value = uint16_t(request[2]) | (uint16_t(request[3]) << 8);
+  const uint32_t revision = uint32_t(request[4]) | (uint32_t(request[5]) << 8) |
+                            (uint32_t(request[6]) << 16);
+  if (index >= MAX_TELEMETRY_SENSORS || field < SensorCreate || field > SensorName) return Invalid;
+  {
+    MixerExclusion lock;
+    if (modelMayBeLive()) return Live;
+    auto& sensor = g_model.telemetrySensors[index];
+    const auto version = rowRevision(sensor, index) & 0xffffffu;
+    if (field == SensorName) {
+      // Four six-bit characters use one byte of the normal revision field.
+      // Pair the short revision with the full snapshot from the open editor.
+      if (sensorFocus != int(index) || sensorFocusRevision != version ||
+          uint16_t(revision >> 8) != uint16_t(version)) return Stale;
+    } else if (version != revision) return Stale;
+    if (!(sensorFlags(sensor) & (1u << field))) return Invalid;
+    bool clearReading = false;
+    switch (field) {
+      case SensorCreate:
+        sensor = {};
+        sensor.init("Calc");
+        sensor.type = TELEM_TYPE_CALCULATED;
+        clearReading = true;
+        break;
+      case SensorName: {
+        uint32_t label = value | ((revision & 0xff) << 16);
+        if (!label) return Invalid;
+        for (char& ch : sensor.label) {
+          ch = sensorLabelAlphabet[label & 63];
+          label >>= 6;
+        }
+        break;
+      }
+      case SensorType:
+        if (value > TELEM_TYPE_CALCULATED) return Invalid;
+        if (value == sensor.type) return Applied;
+        sensor.type = value;
+        sensor.id = 0;
+        sensor.instance = 0;
+        sensor.param = 0;
+        if (value == TELEM_TYPE_CALCULATED) sensor.filter = sensor.autoOffset = 0;
+        clearReading = true;
+        break;
+      case SensorFormula:
+        if (value > TELEM_FORMULA_LAST) return Invalid;
+        if (value == sensor.formula) return Applied;
+        sensor.formula = value;
+        sensor.param = 0;
+        if (value == TELEM_FORMULA_CELL) {
+          sensor.unit = UNIT_VOLTS;
+          sensor.prec = 2;
+        } else if (value == TELEM_FORMULA_DIST || value == TELEM_FORMULA_CONSUMPTION) {
+          sensor.unit = value == TELEM_FORMULA_DIST ? UNIT_DIST : UNIT_MAH;
+          sensor.prec = 0;
+        }
+        clearReading = true;
+        break;
+      case SensorUnit:
+        if (value > UNIT_MAX) return Invalid;
+        sensor.unit = value;
+        if (value == UNIT_FAHRENHEIT) sensor.prec = 0;
+        clearReading = true;
+        break;
+      case SensorPrecision:
+        if (value > 2) return Invalid;
+        sensor.prec = value;
+        clearReading = true;
+        break;
+      case SensorRatio:
+        if (value > MIXSRC_MAX_VALUE || (!value && sensor.unit == UNIT_RPMS)) return Invalid;
+        sensor.custom.ratio = value;
+        clearReading = true;
+        break;
+      case SensorOffset:
+        if (int16_t(value) > MIXSRC_MAX_VALUE ||
+            int16_t(value) < (sensor.unit == UNIT_RPMS ? 1 : -MIXSRC_MAX_VALUE)) return Invalid;
+        sensor.custom.offset = int16_t(value);
+        clearReading = true;
+        break;
+      case SensorLogs:
+      case SensorAutoOffset:
+      case SensorFilter:
+      case SensorPositive:
+      case SensorPersistent:
+        if (value > 1) return Invalid;
+        if (field == SensorLogs) sensor.logs = value;
+        else if (field == SensorAutoOffset) sensor.autoOffset = value;
+        else if (field == SensorFilter) sensor.filter = value;
+        else if (field == SensorPositive) sensor.onlyPositive = value;
+        else {
+          sensor.persistent = value;
+          if (!value) sensor.persistentValue = 0;
+        }
+        clearReading = field != SensorLogs && field != SensorPersistent;
+        break;
+      case SensorSource1:
+      case SensorSource2:
+      case SensorSource3:
+      case SensorSource4: {
+        const unsigned parameter = field - SensorSource1;
+        const auto kind = sensorSourceKind(sensor, parameter);
+        if (!validSensorSource(index, kind, int16_t(value))) return Invalid;
+        if (kind == Arithmetic) sensor.calc.sources[parameter] = int16_t(value);
+        else if (kind == Cells) sensor.cell.source = value;
+        else if (kind == Gps) sensor.dist.gps = value;
+        else if (kind == Altitude) sensor.dist.alt = value;
+        else sensor.consumption.source = value;
+        clearReading = true;
+        break;
+      }
+      case SensorId: sensor.id = value; clearReading = true; break;
+      case SensorInstance:
+        if (value > 0xff) return Invalid;
+        sensor.instance = value;
+        clearReading = true;
+        break;
+      case SensorCell:
+        if (value > TELEM_CELL_INDEX_LAST) return Invalid;
+        sensor.cell.index = value;
+        clearReading = true;
+        break;
+      case SensorDelete:
+        delTelemetryIndex(index);
+        return Applied;
+    }
+    if (clearReading) telemetryItems[index].clear();
+  }
+  storageDirty(EE_MODEL);
+  return Applied;
+}
+
+uint8_t applyEdit(const uint8_t (&request)[7])
+{
+  if ((request[0] & 0xc0) == OutputFieldEdit && (request[1] & SensorFieldEdit))
+    return applySensorFieldEdit(request);
+  if ((request[0] & 0xc0) == OutputFieldEdit) return applyOutputFieldEdit(request);
+  if ((request[0] & 0xc0) == MixFieldEdit) return applyMixFieldEdit(request);
+  const bool mix = request[0] & MixEditFlag;
+  const uint32_t tail = uint32_t(request[3]) | (uint32_t(request[4]) << 8) |
+                        (uint32_t(request[5]) << 16) | (uint32_t(request[6]) << 24);
+  unsigned index = request[0];
+  int weight = int8_t(request[1]);
+  int offset = int8_t(request[2]);
+  uint32_t revision = tail;
+  if (mix) {
+    // Keep the same seven-byte BLE/UART message. Two signed ten-bit
+    // values consume the low four bits of request[3]; the remaining
+    // 28 bits carry the snapshot revision.
+    const uint32_t values = uint32_t(request[1]) | (uint32_t(request[2]) << 8) |
+                            ((tail & 0x0f) << 16);
+    const int w = values & 0x3ff;
+    const int o = values >> 10;
+    weight = (w & 0x200) ? w - 1024 : w;
+    offset = (o & 0x200) ? o - 1024 : o;
+    index &= MixSlotMask;
+    revision >>= 4;
+    if ((request[0] & 0x40) ||
+        (weight != KeepMixPercent && (weight < MIX_WEIGHT_MIN || weight > MIX_WEIGHT_MAX)) ||
+        (offset != KeepMixPercent && (offset < MIX_OFFSET_MIN || offset > MIX_OFFSET_MAX)))
+      return Invalid;
+  } else if ((weight != KeepInputPercent && !isInputPercent(weight)) ||
+             (offset != KeepInputPercent && !isInputPercent(offset))) {
+    return Invalid;
+  }
+
+  bool changed = false;
+  EditResult result;
+  {
+    MixerExclusion lock;
+    if (modelMayBeLive()) return Live;
+    if (mix) {
+      if (index >= MAX_MIXERS) return Stale;
+      auto& line = *mixAddress(index);
+      result = applyLineEdit(line, line.srcRaw != 0, index, revision, MixRevisionMask,
+                             weight, offset, KeepMixPercent, changed);
+    } else {
+      if (index >= MAX_EXPOS) return Stale;
+      auto& line = *expoAddress(index);
+      result = applyLineEdit(line, EXPO_VALID(&line), index, revision, UINT32_MAX,
+                             weight, offset, KeepInputPercent, changed);
+    }
+  }
+  if (changed) storageDirty(EE_MODEL);
+  return result;
+}
+
+template <typename Line>
+void addEditFields(Row& row, const Line& line, uint8_t index, uint32_t revisionMask)
+{
+  row.number(index);
+  row.number(rowRevision(line, index) & revisionMask);
+  row.number((sourceNumber(line.weight).isSource ? 0 : 1) | (sourceNumber(line.offset).isSource ? 0 : 2));
+}
+
+void fillInputOrMix(Row& row, mixsrc_t group, mixsrc_t source,
+                   const char* name, uint16_t weight, uint16_t offset,
+                   swsrc_t sw, const CurveRef& curve, uint16_t flightModes)
+{
+  char text[48];
+  row.add(getSourceString(group));
+  row.add(getSourceString(source));
+  row.add(name, LEN_EXPOMIX_NAME);
+  row.add(getValueOrSrcVarString(text, sizeof(text), weight, 0, "%"));
+  row.add(getValueOrSrcVarString(text, sizeof(text), offset, 0, "%"));
+  row.add(!sw ? "" : getSwitchPositionName(text, sw));
+  text[0] = '\0';
+  row.add(curve.value != 0
+          ? getCurveRefString(text, sizeof(text), curve) : "");
+  row.number(flightModes);
+}
+
+unsigned pageSize(uint8_t page)
+{
+  switch (page) {
+    case Catalog: return std::min<size_t>(modelCellManager.size(), UINT16_MAX);
+    case Inputs: return MAX_EXPOS;
+    case Mixes: return getMixCount();
+    case Outputs: return MAX_OUTPUT_CHANNELS;
+    case Telemetry: return MAX_TELEMETRY_SENSORS;
+    default: return 0;
+  }
+}
+
+bool rowAvailable(uint8_t page, uint16_t index)
+{
+  switch (page) {
+    case Inputs: return EXPO_VALID(expoAddress(index));
+    case Mixes: return mixAddress(index)->srcRaw != 0;
+    case Telemetry: return g_model.telemetrySensors[index].isAvailable();
+    default: return true;
+  }
+}
+
+void fillMixSpec(Row& row, uint8_t index)
+{
+  const auto& line = *mixAddress(index);
+  row.number(rowRevision(line, index) & MixRevisionMask);
+  row.signedNumber(MIX_WEIGHT_MIN);
+  row.number(MIX_WEIGHT_MAX);
+  row.signedNumber(MIX_OFFSET_MIN);
+  row.number(MIX_OFFSET_MAX);
+  row.signedNumber(mixHasMultiplex(index, line) ? int(line.mltpx) : -1);
+  row.number(mixFlightModeMask());
+  row.number(line.flightModes & mixFlightModeMask());
+  row.number(!line.carryTrim);
+  row.number(line.mixWarn);
+  row.number(line.delayPrec);
+  row.number(line.delayUp);
+  row.number(line.delayDown);
+  row.number(line.speedPrec);
+  row.number(line.speedUp);
+  row.number(line.speedDown);
+  row.number(DELAY_MAX);
+  row.number(choiceId(line.srcRaw));
+  row.number(choiceId(line.swtch));
+  row.number(line.curve.type);
+  row.number(maxMixCurveType());
+  row.signedNumber(sourceNumber(line.curve.value).value);
+  row.number(sourceNumber(line.curve.value).isSource);
+  row.signedNumber(line.curve.type == CURVE_REF_CUSTOM ? -MAX_CURVES :
+                   line.curve.type == CURVE_REF_FUNC ? 0 : -100);
+  row.number(line.curve.type == CURVE_REF_CUSTOM ? MAX_CURVES :
+             line.curve.type == CURVE_REF_FUNC ? CURVE_BASE - 1 : 100);
+  char text[48];
+  row.add(getValueOrSrcVarString(text, sizeof(text), line.weight, 0, "%"));
+  row.add(getValueOrSrcVarString(text, sizeof(text), line.offset, 0, "%"));
+  row.number((sourceNumber(line.weight).isSource ? 0 : 1) | (sourceNumber(line.offset).isSource ? 0 : 2));
+  for (unsigned opt = 0; opt < 3; ++opt) row.add(STR_VMLTPX[opt]);
+  row.add(getSourceString(line.srcRaw));
+  row.add(!line.swtch ? "" : getSwitchPositionName(text, line.swtch));
+  row.add(getCurveRefString(text, sizeof(text), line.curve));
+  for (unsigned opt = 0; opt < 4; ++opt) row.add(opt <= maxMixCurveType() ? STR_VCURVETYPE[opt] : "");
+  row.number(3);
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  for (const auto& field : {line.weight, line.offset, line.curve.value}) {
+    const auto value = sourceNumber(field);
+    row.number(value.isSource ? choiceId(value.value) : 0);
+  }
+}
+
+void fillMixChoice(Row& row, bool switches, uint16_t value)
+{
+  row.number(value);
+  if (switches) {
+    row.add(getSwitchPositionName(choiceValue(value)));
+  } else {
+    row.add(getSourceString(choiceValue(value)));
+  }
+}
+
+void fillSensorSpec(Row& row, unsigned index)
+{
+  const auto& sensor = g_model.telemetrySensors[index];
+  sensorFocusRevision = rowRevision(sensor, index) & 0xffffffu;
+  row.number(index);
+  row.number(sensorFocusRevision);
+  row.number(sensorFlags(sensor));
+  row.add(sensor.label, TELEM_LABEL_LEN);
+  row.number(sensor.type);
+  row.number(sensor.formula);
+  row.number(sensor.unit);
+  row.number(sensor.prec);
+  row.number(sensor.id);
+  row.number(sensor.instance);
+  row.number(sensor.custom.ratio);
+  row.signedNumber(sensor.custom.offset);
+  row.number(sensor.unit == UNIT_RPMS);
+  row.number(MIXSRC_MAX_VALUE);
+  row.number(sensor.logs | (sensor.autoOffset << 1) | (sensor.filter << 2) |
+             (sensor.onlyPositive << 3) | (sensor.persistent << 4));
+  for (unsigned i = 0; i < 4; ++i) row.signedNumber(sensorSource(sensor, i));
+  row.number(sensor.cell.index);
+  row.add(sensor.unit <= UNIT_MAX ? STR_VTELEMUNIT[sensor.unit] : "");
+  row.add(sensor.type == TELEM_TYPE_CALCULATED && sensor.formula <= TELEM_FORMULA_LAST
+              ? STR_VFORMULAS[sensor.formula] : "");
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  for (unsigned i = 0; i < 4; ++i) row.number(sensorSourceKind(sensor, i));
+  const auto fields = sensorFlags(sensor);
+  for (unsigned i = 0; i < 4; ++i) {
+    if (!(fields & (1u << (SensorSource1 + i)))) {
+      row.add("");
+      continue;
+    }
+    const int source = sensorSource(sensor, i);
+    const int id = abs(source);
+    if (!id) row.add("");
+    else if (id <= MAX_TELEMETRY_SENSORS) row.add(g_model.telemetrySensors[id - 1].label, TELEM_LABEL_LEN);
+    else row.add("");
+  }
+  row.add(sensor.cell.index <= TELEM_CELL_INDEX_LAST ? STR_VCELLINDEX[sensor.cell.index] : "");
+}
+
+unsigned sensorChoiceEnd(SensorChoices kind)
+{
+  switch (kind) {
+    case Formulas: return TELEM_FORMULA_LAST + 1;
+    case Units: return UNIT_MAX + 1;
+    case CellIndex: return TELEM_CELL_INDEX_LAST + 1;
+    case Arithmetic: return MAX_TELEMETRY_SENSORS + 1;
+    default: return MAX_TELEMETRY_SENSORS + 1;
+  }
+}
+
+bool sensorChoiceAvailable(SensorChoices kind, unsigned value)
+{
+  return kind == Formulas || kind == Units || kind == CellIndex ||
+         (sensorFocus >= 0 && validSensorSource(sensorFocus, kind, value));
+}
+
+void fillSensorChoice(Row& row, SensorChoices kind, unsigned value)
+{
+  row.number(value);
+  if (kind == Formulas) row.add(STR_VFORMULAS[value]);
+  else if (kind == Units) row.add(STR_VTELEMUNIT[value]);
+  else if (kind == CellIndex) row.add(STR_VCELLINDEX[value]);
+  else if (!value) row.add("");
+  else row.add(g_model.telemetrySensors[value - 1].label, TELEM_LABEL_LEN);
+}
+
+void prepareSensorLive(tmr10ms_t now)
+{
+  if (sensorLiveFirst >= sensorLiveEnd || tmr10ms_t(now - sensorLiveSent) < 6) return;
+  if (memcmp(sensorModelFile, g_eeGeneral.currModelFilename, sizeof(sensorModelFile))) {
+    sensorLiveEnd = 0;
+    return;
+  }
+  for (unsigned step = sensorLiveFirst; step < sensorLiveEnd; ++step) {
+    const unsigned i = sensorLiveNext;
+    sensorLiveNext = i + 1 < sensorLiveEnd ? i + 1 : sensorLiveFirst;
+    auto& item = telemetryItems[i];
+    const auto& sensor = g_model.telemetrySensors[i];
+    if (!sensor.isAvailable()) continue;
+    const auto ref = MIXSRC_FIRST_TELEM + 3 * i;
+    const uint8_t status = !item.isAvailable() ? 0 : item.isOld() ? 2 : 1;
+    uint8_t packet[20] = {1, 12, uint8_t(i), status,
+                          uint8_t(item.hasReceiveTime() ? item.getDelaySinceLastValue() : 255)};
+    if (status) {
+      const char* value = getSourceCustomValueString(ref, getValue(ref), LEFT);
+      Row text;
+      text.add(value, sizeof(packet) - 6);
+      memcpy(packet + 5, text.bytes, text.length);
+    }
+    if (bluetoothRioFreshFormat() && packet[5] <= 10) {
+      packet[1] = 16;
+      const uint32_t stamp = time_get_ms();
+      for (unsigned b = 0; b < 4; ++b) packet[16 + b] = stamp >> (8 * b);
+    }
+    if (bluetoothQueueRioLive(packet)) sensorLiveSent = now;
+    else sensorLiveNext = i;  // Re-sample when the queue can accept data.
+    break;
+  }
+}
+
+void fillOutputSpec(Row& row, uint8_t index)
+{
+  const auto& output = *limitAddress(index);
+  row.number(outputRevision(output, index));
+  row.signedNumber(output.min - LIMIT_STD_MAX);
+  row.signedNumber(output.max + LIMIT_STD_MAX);
+  row.signedNumber(output.offset);
+  row.number(output.revert);
+  row.number(outputEndpointLimit(g_model.extendedLimits));
+  row.number(LIMIT_STD_MAX);
+  row.number((GV_IS_GV_VALUE(output.min) ? 0 : 1) | (GV_IS_GV_VALUE(output.max) ? 0 : 2) |
+             (GV_IS_GV_VALUE(output.offset) ? 0 : 4));
+  char text[48];
+  row.add(getValueOrGVarString(text, sizeof(text), output.min, PREC1, nullptr, -LIMIT_STD_MAX, true));
+  row.add(getValueOrGVarString(text, sizeof(text), output.max, PREC1, nullptr, LIMIT_STD_MAX, true));
+  row.add(getValueOrGVarString(text, sizeof(text), output.offset, PREC1, nullptr, 0, true));
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.number(output.symetrical);
+}
+
+void prepareChannelPreview(tmr10ms_t now)
+{
+  if (previewSlot < 0 || tmr10ms_t(now - previewSent) < 10) return;
+  if (memcmp(previewFile, g_eeGeneral.currModelFilename, sizeof(previewFile))) {
+    previewSlot = -1;
+    return;
+  }
+  unsigned channel = previewSlot;
+  if (previewPage == Mixes) {
+    if (channel >= MAX_MIXERS) return;
+    const auto& line = *mixAddress(channel);
+    if (!line.srcRaw) return;
+    channel = line.destCh;
+  }
+  if (channel >= MAX_OUTPUT_CHANNELS) return;
+  const int16_t raw = channelOutputs[channel];
+  const int16_t output = calcRESXto1000(raw);
+  const int16_t mixed = calcRESXto1000(ex_chans[channel]);
+  const uint16_t pulse = PPM_CH_CENTER(channel) + raw / 2;
+  const uint8_t packet[20] = {1, 11, uint8_t(previewSlot), uint8_t(channel),
+                             uint8_t(output), uint8_t(uint16_t(output) >> 8),
+                             uint8_t(mixed), uint8_t(uint16_t(mixed) >> 8),
+                             uint8_t(pulse), uint8_t(pulse >> 8), previewPage};
+  if (bluetoothQueueRioBrowse(packet)) previewSent = now;
+}
+
+void fillRow(Row& row, uint8_t page, uint16_t index)
+{
+  char text[64];
+  switch (page) {
+    case Catalog: {
+      const auto* model = modelCellManager[index];
+      row.add(model->modelName, LEN_MODEL_NAME);
+      row.add(model->modelFilename, LEN_MODEL_FILENAME);
+      row.number(model == modelCellManager.getCurrentModel());
+      break;
+    }
+    case Inputs: {
+      const auto& line = *expoAddress(index);
+      row.number(line.chn + 1);
+      fillInputOrMix(row, MIXSRC_FIRST_INPUT + line.chn, line.srcRaw,
+                     line.name, line.weight, line.offset, line.swtch, line.curve, line.flightModes);
+      row.number(line.mode);
+      addEditFields(row, line, index, UINT32_MAX);
+      break;
+    }
+    case Mixes: {
+      const auto& line = *mixAddress(index);
+      row.number(line.destCh + 1);
+      fillInputOrMix(row, MIXSRC_FIRST_CH + line.destCh, line.srcRaw,
+                     line.name, line.weight, line.offset, line.swtch, line.curve, line.flightModes);
+      row.add(STR_VMLTPX[line.mltpx < 3 ? line.mltpx : 0]);
+      addEditFields(row, line, index, MixRevisionMask);
+      row.number(2);  // Detailed mix editor with source-backed fields.
+      break;
+    }
+    case Outputs: {
+      const auto& output = *limitAddress(index);
+      row.number(index + 1);
+      row.add(output.name, LEN_CHANNEL_NAME);
+      row.add(getValueOrGVarString(text, sizeof(text), output.min, PREC1, nullptr, -LIMITS_MIN_MAX_OFFSET, true));
+      row.add(getValueOrGVarString(text, sizeof(text), output.max, PREC1, nullptr, LIMITS_MIN_MAX_OFFSET, true));
+      row.add(getValueOrGVarString(text, sizeof(text), output.offset, PREC1, nullptr, 0, true));
+      row.number(PPM_CENTER + output.ppmCenter);
+      row.number(output.symetrical);
+      row.number(output.revert);
+      row.add(output.curve ? getCurveString(text, output.curve) : "");
+      row.number(outputRevision(output, index));
+      break;
+    }
+    case Telemetry: {
+      const auto& sensor = g_model.telemetrySensors[index];
+      auto& item = telemetryItems[index];
+      const auto source = MIXSRC_FIRST_TELEM + 3 * index;
+      row.number(index + 1);
+      row.add(sensor.label, TELEM_LABEL_LEN);
+      row.add(item.isAvailable() ? getSourceCustomValueString(source, getValue(source), LEFT) : "");
+      row.number(item.isAvailable() ? (item.isOld() ? 2 : 1) : 0);
+      row.add(sensor.unit <= UNIT_MAX ? STR_VTELEMUNIT[sensor.unit] : "");
+      row.number(sensor.prec);
+      row.number(sensor.type);
+      row.number(sensor.logs);
+      if (!sensor.type) {
+        snprintf(text, sizeof(text), "%04X", unsigned(sensor.id));
+        row.add(text);
+      } else {
+        row.add("");
+      }
+      row.number(rowRevision(sensor, index) & 0xffffffu);
+      break;
+    }
+  }
+}
+
+}
+
+void bluetoothPrepareRioBrowse()
+{
+  uint32_t request;
+  const auto now = get_tmr10ms();
+  static uint8_t result[20];
+  static bool resultPending;
+  static tmr10ms_t resultAt;
+  if (resultPending && (bluetoothQueueRioBrowse(result) ||
+                       tmr10ms_t(now - resultAt) > 300)) resultPending = false;
+  uint8_t edit[7];
+  if (!resultPending && bluetoothTakeRioInputEdit(edit)) {
+    result[0] = 1;
+    result[1] = 10;
+    result[2] = applyEdit(edit);
+    memcpy(result + 3, edit, sizeof(edit));
+    resultAt = now;
+    resultPending = !bluetoothQueueRioBrowse(result);
+  }
+  if (resultPending) return;
+
+  static bool clockPending;
+  static uint8_t clockToken;
+  static uint32_t clockReceived;
+  if (!clockPending) clockPending = bluetoothTakeRioClock(clockToken, clockReceived);
+  if (clockPending) {
+    const uint32_t sent = time_get_ms();
+    uint8_t clock[20] = {1, 14, clockToken};
+    for (unsigned b = 0; b < 4; ++b) {
+      clock[3 + b] = clockReceived >> (8 * b);
+      clock[7 + b] = sent >> (8 * b);
+    }
+    if (bluetoothQueueRioBrowse(clock)) clockPending = false;
+  }
+  if (bluetoothTakeRioBrowseRequest(request)) {
+    browse = {};
+    browse.token = request;
+    browse.page = request >> 8;
+    browse.next = request >> 16;
+    browse.started = now;
+    memcpy(browse.activeFile, g_eeGeneral.currModelFilename, sizeof(browse.activeFile));
+    browse.first = browse.next;
+    if (browse.page == Telemetry) {
+      previewSlot = -1;
+      if (memcmp(sensorModelFile, browse.activeFile, sizeof(sensorModelFile))) sensorLiveEnd = 0;
+      memcpy(sensorModelFile, browse.activeFile, sizeof(sensorModelFile));
+      if (browse.next & MixSpecOffset) {
+        const int slot = browse.next == SensorAddQuery ? availableTelemetryIndex() : browse.next & 0xff;
+        sensorLiveEnd = 0;
+        if (slot >= 0 && slot < MAX_TELEMETRY_SENSORS) {
+          sensorFocus = slot;
+          fillSensorSpec(browse.row, slot);
+          sensorLiveFirst = sensorLiveNext = slot;
+          sensorLiveEnd = slot + 1;
+        }
+        browse.next = pageSize(Telemetry);
+      } else if (browse.next & SensorChoiceQuery) {
+        browse.sensorQuery = browse.next;
+        browse.next &= 0xff;
+      } else {
+        sensorFocus = -1;
+      }
+    } else {
+      sensorFocus = -1;
+      sensorLiveEnd = 0;
+    }
+    if (browse.page == Outputs && (browse.next & MixSpecOffset)) {
+      const unsigned channel = browse.next & ~MixSpecOffset;
+      if (channel < MAX_OUTPUT_CHANNELS) {
+        previewSlot = channel;
+        previewPage = Outputs;
+        memcpy(previewFile, browse.activeFile, sizeof(previewFile));
+        fillOutputSpec(browse.row, channel);
+      } else {
+        browse.status = 1;
+      }
+      browse.next = pageSize(Outputs);
+    } else if (browse.page == Mixes && (browse.next & (MixSpecOffset | MixChoiceOffset))) {
+      browse.mixQuery = browse.next;
+      if ((browse.mixQuery & CurveChoiceOffset) == MixSpecOffset) {
+        const unsigned slot = browse.mixQuery & MixSlotMask;
+        if (slot < pageSize(Mixes) && rowAvailable(Mixes, slot)) {
+          previewSlot = slot;
+          previewPage = Mixes;
+          memcpy(previewFile, browse.activeFile, sizeof(previewFile));
+          fillMixSpec(browse.row, slot);
+        } else {
+          browse.status = 1;
+        }
+        browse.next = pageSize(Mixes);
+      } else {
+        browse.next &= ChoiceIndexMask;
+      }
+    } else {
+      previewSlot = -1;
+    }
+  }
+  prepareSensorLive(now);
+  if (!browse.page) {
+    prepareChannelPreview(now);
+    return;
+  }
+  if (tmr10ms_t(now - browse.started) > 2000) {
+    browse.page = 0;
+    return;
+  }
+  if (memcmp(browse.activeFile, g_eeGeneral.currModelFilename, sizeof(browse.activeFile))) {
+    browse.row.length = 0;
+    browse.status = 1;
+    previewSlot = -1;
+    sensorLiveEnd = 0;
+    sensorFocus = -1;
+  }
+
+  const bool curveChoices = (browse.mixQuery & CurveChoiceOffset) == CurveChoiceOffset;
+  const bool choices = browse.mixQuery & MixChoiceOffset;
+  const bool switches = browse.mixQuery & SwitchChoices;
+  const bool sensorChoices = browse.sensorQuery != 0;
+  const auto sensorKind = SensorChoices((browse.sensorQuery >> 8) & 7);
+  const unsigned end = sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES) : unsigned(MIXSRC_LAST)) + 1 : pageSize(browse.page);
+  if (!browse.row.length && !browse.status) {
+    while (!curveChoices && browse.next < end && !(sensorChoices ? sensorChoiceAvailable(sensorKind, browse.next) :
+                                           choices ? mixChoiceAvailable(browse.next, switches) :
+                                           rowAvailable(browse.page, browse.next))) ++browse.next;
+    if (browse.count < RowsPerRead && browse.next < end) {
+      if (sensorChoices) fillSensorChoice(browse.row, sensorKind, browse.next++);
+      else if (curveChoices) {
+        const int value = switches ? int(browse.next) - MAX_CURVES : browse.next;
+        browse.row.signedNumber(value);
+        browse.row.add(switches ? getCurveString(value) : STR_VCURVEFUNC[value]);
+        ++browse.next;
+      } else if (choices) fillMixChoice(browse.row, switches, browse.next++);
+      else fillRow(browse.row, browse.page, browse.next++);
+      browse.position = 0;
+    }
+  }
+  if (!browse.row.length || browse.status) {
+    const uint16_t next = browse.next | (sensorChoices ? browse.sensorQuery & 0xff00 :
+                                         choices ? browse.mixQuery & ~ChoiceIndexMask : 0);
+    const uint8_t packet[20] = {1, 9, browse.token, browse.page, browse.count,
+                                uint8_t(!browse.status && browse.next < end),
+                                uint8_t(next), uint8_t(next >> 8), browse.status};
+    if (bluetoothQueueRioBrowse(packet)) {
+      if (!browse.status && browse.page == Telemetry && browse.first < SensorChoiceQuery) {
+        sensorLiveFirst = sensorLiveNext = browse.first;
+        sensorLiveEnd = browse.next;
+      }
+      browse.page = 0;
+    }
+    return;
+  }
+  const auto left = browse.row.length - browse.position;
+  const auto length = std::min<unsigned>(left, FragmentBytes);
+  const bool last = length == unsigned(left);
+  uint8_t packet[20] = {1, 8, browse.token, browse.page, browse.count,
+                        uint8_t((browse.position / FragmentBytes) | (last ? 0x80 : 0)), uint8_t(length)};
+  memcpy(packet + 7, browse.row.bytes + browse.position, length);
+  if (bluetoothQueueRioBrowse(packet)) {
+    browse.position += length;
+    if (last) {
+      browse.row.length = 0;
+      ++browse.count;
+    }
+  }
+}
+#endif

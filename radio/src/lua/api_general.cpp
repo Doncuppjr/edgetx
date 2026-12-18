@@ -461,6 +461,11 @@ const LuaSingleField luaSingleFields[] = {
     {MIXSRC_TX_BAT_CURRENT, "tx-current", "Transmitter battery current [amps]"},
     {MIXSRC_TX_BAT_POWER, "tx-power", "Transmitter battery power [watts]"},
 #endif
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+    {MIXSRC_HEAD_YAW, "head-yaw", "Head tracking yaw"},
+    {MIXSRC_HEAD_PITCH, "head-pitch", "Head tracking pitch"},
+    {MIXSRC_HEAD_ROLL, "head-roll", "Head tracking roll"},
+#endif
     {MIXSRC_TX_TIME, "clock", "RTC clock [minutes from midnight]"},
 };
 

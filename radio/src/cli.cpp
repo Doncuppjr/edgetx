@@ -1277,10 +1277,28 @@ int cliMemoryInfo(const char ** argv)
 }
 #endif
 
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+void requestBenchUf2();
+
+void cliReportBenchFlashSaveFailure()
+{
+  cliSerialPrint("UF2 cancelled: pending settings could not be saved");
+}
+#endif
+
 int cliReboot(const char ** argv)
 {
 #if !defined(SIMU)
-  if (!strcmp(argv[1], "wdt")) {
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+  if (argv[1] && !strcmp(argv[1], "uf2")) {
+    if (argv[2] || cliSerialDriver != UsbSerialPort.uart ||
+        !usbStarted() || getSelectedUsbMode() != USB_SERIAL_MODE) return -1;
+    cliSerialPrint("Rebooting into UF2");
+    requestBenchUf2();
+    return 0;
+  }
+#endif
+  if (argv[1] && !strcmp(argv[1], "wdt")) {
     // do a user requested watchdog test by pausing mixer thread
     pulsesStop();
   }
@@ -1308,6 +1326,27 @@ const MemArea memAreas[] = {
 
 int cliSet(const char **argv)
 {
+  if (!argv[1]) return -1;
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+  if (!strcmp(argv[1], "bench")) {
+    if (cliSerialDriver != UsbSerialPort.uart ||
+        !usbStarted() || getSelectedUsbMode() != USB_SERIAL_MODE ||
+        (argv[2] && (strcmp(argv[2], "apply") || argv[3]))) return -1;
+    if (argv[2]) {
+      g_eeGeneral.USBMode = USB_SERIAL_MODE;
+      serialSetMode(SP_VCP, UART_MODE_CLI);
+      storageDirty(EE_GENERAL);
+      mixerTaskLock();
+      g_model.disableThrottleWarning = true;
+      mixerTaskUnlock();
+      storageDirty(EE_MODEL);
+    }
+    cliSerialPrint("Bench settings: model=%s usb_serial=%d vcp_cli=%d throttle_warning=%d",
+                   g_model.header.name, g_eeGeneral.USBMode == USB_SERIAL_MODE,
+                   serialGetMode(SP_VCP) == UART_MODE_CLI, !g_model.disableThrottleWarning);
+    return 0;
+  }
+#endif
   if (!strcmp(argv[1], "rtc")) {
     struct gtm t;
     int year, month, day, hour, minute, second, ms = 0;
@@ -2443,6 +2482,24 @@ int cliBtMix(const char ** argv)
 
 #endif
 
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+static int cliRioMonitor(const char** argv)
+{
+  if (argv[1] && !strcmp(argv[1], "on")) {
+    bluetoothRioMonitorSet(true);
+  } else if (argv[1] && !strcmp(argv[1], "off")) {
+    bluetoothRioMonitorSet(false);
+  }
+  else if (argv[1] && !strcmp(argv[1], "rate")) {
+    if (!argv[2] || (strcmp(argv[2], "50") && strcmp(argv[2], "100") && strcmp(argv[2], "200")) ||
+        !bluetoothRioMonitorRateSet(atoi(argv[2]))) return -1;
+  }
+  else if (argv[1] && strcmp(argv[1], "status")) return -1;
+  cliSerialPrint("RIOMONITOR enabled=%u sent=%lu hz=%u", unsigned(bluetoothRioMonitorWanted()),
+                 (unsigned long)bluetoothRioMonitorSent(), bluetoothRioMonitorRate());
+  return 0;
+}
+#endif
 int cliBlueTooth(const char ** argv)
 {
   int baudrate = 0;
@@ -2612,7 +2669,11 @@ const CliCommand cliCommands[] = {
 #if defined(PDM_CLOCK)
   { "rec", cliRecord, "<filename> [<seconds>]" },
 #endif
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+  { "reboot", cliReboot, "[wdt|uf2]" },
+#else
   { "reboot", cliReboot, "[wdt]" },
+#endif
   { "set", cliSet, "<what> <value>" },
 #if defined(ENABLE_SERIAL_PASSTHROUGH)
   { "serialpassthrough", cliSerialPassthrough, "<port type> [<port number>] [<baudrate>]"},
@@ -2643,6 +2704,9 @@ const CliCommand cliCommands[] = {
   { "spacemouse", cliSpaceMouse, "poll | tare | startstreaming | stopstreaming | trace" },
 #endif
 #if defined(BLUETOOTH)
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+  { "riomonitor", cliRioMonitor, "on | off | status | rate <50|100|200>" },
+#endif
   { "bt", cliBlueTooth, "<baudrate>|<command>" },
 #if defined(DEBUG_TRAINER_TIMING)
 #if defined(UART4_POSE_AUDIO_BENCH)

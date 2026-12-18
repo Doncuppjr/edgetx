@@ -142,6 +142,9 @@ const etx_serial_port_t aux2SerialPort = {
 #if defined(AUX2_SERIAL_EN_GPIO)
   .set_enable = set_aux2_enable,
 #endif
+#if defined(AUX2_SERIAL_BLUETOOTH_MAX_BAUD)
+  .bluetooth_max_baud = AUX2_SERIAL_BLUETOOTH_MAX_BAUD,
+#endif
 };
 #define AUX2_SERIAL_PORT &aux2SerialPort
 #else

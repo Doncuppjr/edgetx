@@ -121,7 +121,7 @@ void OutputEditWindow::buildBody(Window *form)
   FlexGridLayout grid(col_dsc, row_dsc, PAD_TINY);
   form->setFlexLayout();
 
-  int limit = (g_model.extendedLimits ? LIMIT_EXT_MAX : LIMIT_STD_MAX);
+  const int limit = outputEndpointLimit(g_model.extendedLimits);
   LimitData *output = limitAddress(channel);
 
   // Name

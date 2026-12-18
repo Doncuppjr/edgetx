@@ -46,6 +46,12 @@
 #include "cli.h"
 #endif
 
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
+#include <atomic>
+#include "os/sleep.h"
+#include "timers_driver.h"
+#endif
+
 #if defined(LUA)
 #include "lua/lua_event.h"
 #endif
@@ -168,11 +174,28 @@ class UsbSDConnected : public Window
 static UsbSDConnected* usbConnectedWindow = nullptr;
 #endif
 
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
+static std::atomic<bool> benchUf2Requested{false};
+
+void requestBenchUf2()
+{
+  benchUf2Requested.store(true);
+}
+#endif
+
 void handleUsbConnection()
 {
 #if defined(STM32) && !defined(SIMU)
 
   static bool _pluggedUsb = false;
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
+  static bool forceBenchCli = [] {
+    const auto command = abnormalRebootBenchCommand();
+    if (command == REBOOT_CMD_BENCH_CLI) abnormalRebootTakeBenchCommand();
+    return WAS_RESET_BY_WATCHDOG_OR_SOFTWARE() && command == REBOOT_CMD_BENCH_CLI;
+  }();
+  if (_pluggedUsb && !usbPlugged()) forceBenchCli = false;
+#endif
 
   if (_pluggedUsb && !usbPlugged()) {
     TRACE("USB unplugged");
@@ -193,6 +216,9 @@ void handleUsbConnection()
   }
 
   if (!_usbDisabled && !usbStarted() && usbPlugged()) {
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
+    if (forceBenchCli) setSelectedUsbMode(USB_SERIAL_MODE);
+#endif
     if (getSelectedUsbMode() == USB_UNSELECTED_MODE) {
       if (g_eeGeneral.USBMode == USB_UNSELECTED_MODE) {
         openUsbMenu();
@@ -212,7 +238,11 @@ void handleUsbConnection()
       }
 #if defined(USB_SERIAL)
       else if (getSelectedUsbMode() == USB_SERIAL_MODE) {
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
+        serialInit(SP_VCP, forceBenchCli ? UART_MODE_CLI : serialGetMode(SP_VCP));
+#else
         serialInit(SP_VCP, serialGetMode(SP_VCP));
+#endif
       }
 #endif
 
@@ -563,6 +593,31 @@ __attribute__((weak)) void customUIActions() {}
 
 void perMain()
 {
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
+  if (benchUf2Requested.exchange(false)) {
+    watchdogSuspend(2000);
+    logsShutdown();
+    logsClose();
+    storageFlushCurrentModel();
+    storageCheck(true);
+    if (storageDirtyMsk) storageCheck(true);
+    if (storageDirtyMsk) {
+      extern void cliReportBenchFlashSaveFailure();
+      cliReportBenchFlashSaveFailure();
+      logsResume();
+      watchdogSuspend(0);
+      return;
+    }
+
+    pulsesStop();
+    sdDone();
+    abnormalRebootSetCmd(REBOOT_CMD_BENCH_UF2);
+    usbDisconnectForReset();
+    sleep_ms(100);
+    WDG_RESET();
+    NVIC_SystemReset();
+  }
+#endif
   DEBUG_TIMER_START(debugTimerPerMain1);
 
   checkSpeakerVolume();
@@ -678,8 +733,13 @@ void perMain()
 
 #if defined(INTERNAL_GPS)
   gpsWakeup();
+#if defined(INTERNAL_GPS) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+  bluetoothPrepareRioGps();
+#endif
 #endif
 #if defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
   bluetoothHeadphonesWakeup();
+  bluetoothPrepareRioModel();
+  bluetoothPrepareRioBrowse();
 #endif
 }

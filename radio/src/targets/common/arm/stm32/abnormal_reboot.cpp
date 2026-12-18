@@ -89,6 +89,29 @@ uint32_t abnormalRebootGetCmd()
   return _reboot_cmd;
 }
 
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+// The application starts with MSP at the end of DTCM, where the legacy
+// reboot word lives. Use a dedicated backup register for both bench handoffs.
+uint32_t abnormalRebootBenchCommand()
+{
+  return RTC->BKP5R;
+}
+
+void abnormalRebootSetCmd(uint32_t command)
+{
+  SET_BIT(PWR->CR1, PWR_CR1_DBP);
+  RTC->BKP5R = command;
+  __DSB();
+}
+
+uint32_t abnormalRebootTakeBenchCommand()
+{
+  const auto command = abnormalRebootBenchCommand();
+  abnormalRebootSetCmd(0);
+  return command;
+}
+#endif
+
 void abnormalRebootResetCmd()
 {
   _reboot_cmd = 0;

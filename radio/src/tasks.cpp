@@ -29,6 +29,9 @@
 #include "hal/abnormal_reboot.h"
 #include "hal/watchdog_driver.h"
 #include "pdm_wav_recorder.h"
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+#include "bluetooth_driver.h"
+#endif
 
 #include "tasks.h"
 #include "tasks/mixer_task.h"
@@ -62,6 +65,9 @@ __attribute__((weak)) void customShutdownActions() {}
 static void menusTask()
 {
   edgeTxInit();
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+  bluetoothRioMonitorInit();
+#endif
 
   mixerTaskInit();
 

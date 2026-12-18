@@ -204,6 +204,9 @@ void mixerTask()
       mixerTaskUnlock();
       DEBUG_TIMER_STOP(debugTimerMixer);
 
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+      bluetooth.sendRioAfterMixer();
+#endif
 #if defined(STM32) && !defined(SIMU)
       if (getSelectedUsbMode() == USB_JOYSTICK_MODE) {
         usbJoystickUpdate();

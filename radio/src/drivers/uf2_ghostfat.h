@@ -29,8 +29,15 @@
 typedef struct {
     uint32_t num_blocks;
     uint32_t num_written;
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+    bool app_start_written;
+#endif
 } uf2_fat_write_state_t;
 
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+void uf2_fat_preserve_bootloader();
+bool uf2_fat_application_valid();
+#endif
 void uf2_fat_reset_state();
 const uf2_fat_write_state_t* uf2_fat_get_state();
 

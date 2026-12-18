@@ -565,6 +565,12 @@ enum MixSources {
   MIXSRC_FIRST_GVAR SKIP,
   MIXSRC_LAST_GVAR SKIP = MIXSRC_FIRST_GVAR + MAX_GVARS - 1,
 
+#if defined(PCBTX16SMK3)
+  MIXSRC_HEAD_YAW,
+  MIXSRC_HEAD_PITCH,
+  MIXSRC_HEAD_ROLL,
+#endif
+
   MIXSRC_TX_VOLTAGE,
 #if defined(MODULE_BATTERY_SENSOR)
   MIXSRC_TX_BAT_CURRENT,
@@ -583,7 +589,11 @@ enum MixSources {
   MIXSRC_VALUE SKIP,  // Special case to trigger source as value conversion
 };
 
+#if defined(PCBTX16SMK3)
+#define MIXSRC_LAST                 MIXSRC_HEAD_ROLL
+#else
 #define MIXSRC_LAST                 MIXSRC_LAST_GVAR
+#endif
 #define INPUTSRC_FIRST              MIXSRC_FIRST_STICK
 #define INPUTSRC_LAST               MIXSRC_LAST_TELEM
 
@@ -618,6 +628,7 @@ enum SrcTypes {
 #if defined(VOICE_CONTROL_SENSOR)
   SRC_VOICE = 1 << 20,
 #endif
+  SRC_HEAD_TRACKING = 1 << 21,
   SRC_NONE = 1 << 30,
   SRC_INVERT = 1 << 31,
 };

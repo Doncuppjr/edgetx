@@ -88,6 +88,10 @@ class SourceChoiceMenuToolbar : public MenuToolbar
       addButton(CHAR_SLIDER, MIXSRC_FIRST_GVAR, MIXSRC_LAST_GVAR, nullptr,
                 STR_MENU_GVARS);
 #endif
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+    addButton(CHAR_FUNCTION, MIXSRC_HEAD_YAW, MIXSRC_HEAD_ROLL, nullptr,
+              "Head tracking");
+#endif
     if (modelTelemetryEnabled())
       addButton(CHAR_TELEMETRY, MIXSRC_FIRST_TELEM, MIXSRC_LAST_TELEM,
                 nullptr, STR_MENU_TELEMETRY);
