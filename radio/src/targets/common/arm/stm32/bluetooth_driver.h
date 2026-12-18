@@ -60,6 +60,7 @@ uint32_t bluetoothBenchAudioDropped();
 void bluetoothBenchRxDiagnostics(uint32_t (&values)[4]);
 bool bluetoothBenchRxFifo(bool enabled);
 void bluetoothBenchAudioPacing(uint32_t (&result)[7]);
+uint32_t bluetoothStartupBaudLimit();
 uint32_t bluetoothBenchBaud();
 #else
 #define BT_TX_FIFO_SIZE    64
@@ -68,6 +69,26 @@ uint32_t bluetoothBenchBaud();
 
 void bluetoothInit(uint32_t baudrate, bool enable);
 void bluetoothWrite(const void* buffer, uint32_t length);
+#if defined(INTERNAL_GPS) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+void bluetoothPrepareRioGps();
+#endif
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+bool bluetoothRioMonitorWanted();
+void bluetoothRioMonitorInit();
+void bluetoothPrepareRioModel();
+void bluetoothPrepareRioBrowse();
+bool bluetoothTakeRioBrowseRequest(uint32_t& request);
+bool bluetoothTakeRioInputEdit(uint8_t (&request)[7]);
+bool bluetoothRioFreshFormat();
+bool bluetoothTakeRioClock(uint8_t& token, uint32_t& received);
+bool bluetoothQueueRioLive(const uint8_t (&packet)[20]);
+bool bluetoothQueueRioBrowse(const uint8_t (&packet)[20]);
+void bluetoothRioMonitorSet(bool enabled);
+unsigned bluetoothRioMonitorRate();
+bool bluetoothRioMonitorRateSet(unsigned hz);
+uint32_t bluetoothRioMonitorSent();
+bool bluetoothTryWriteRio(const char* frame, unsigned length);
+#endif
 int bluetoothRead(uint8_t* data);
 uint8_t bluetoothIsWriting();
 void bluetoothDisable();

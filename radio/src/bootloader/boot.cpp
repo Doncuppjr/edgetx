@@ -23,6 +23,7 @@
 
 #include "hal/usb_driver.h"
 #include "hal/abnormal_reboot.h"
+#include "hal/watchdog_driver.h"
 
 #include "board.h"
 #include "debug.h"
@@ -67,8 +68,21 @@ __weak bool boardBLStartCondition() { return false; }
 __weak void boardBLPreJump() {}
 __weak void boardBLInit() {}
 
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+static bool benchUf2Update = false;
+#endif
+
 void bootloaderInitApp()
 {
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+  const auto command = abnormalRebootBenchCommand();
+  if (WAS_RESET_BY_WATCHDOG_OR_SOFTWARE() &&
+      (command == REBOOT_CMD_BENCH_UF2 || command == REBOOT_CMD_BENCH_CLI)) {
+    // A warm reset may leave IWDG running during peripheral initialization.
+    WDG_ENABLE(3000);
+    watchdogSuspend(300);
+  }
+#endif
   boardBLEarlyInit();
 
 #if defined(DEBUG_SEGGER_RTT)
@@ -88,7 +102,15 @@ void bootloaderInitApp()
       delay_ms(10);
     }
 
-    start_firmware = !boardBLStartCondition(); 
+    start_firmware = !boardBLStartCondition();
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+    benchUf2Update = WAS_RESET_BY_WATCHDOG_OR_SOFTWARE() &&
+                     command == REBOOT_CMD_BENCH_UF2;
+    if (benchUf2Update) {
+      abnormalRebootTakeBenchCommand();
+      start_firmware = false;
+    }
+#endif
     if (start_firmware) {
       // Start main application
       boardBLPreJump();
@@ -142,7 +164,11 @@ int  bootloaderMain()
 #if !defined(FIRMWARE_FORMAT_UF2)
   bootloaderMenu();
 #else
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+  bootloaderUF2(benchUf2Update);
+#else
   bootloaderUF2();
+#endif
 #endif
 
   return 0;

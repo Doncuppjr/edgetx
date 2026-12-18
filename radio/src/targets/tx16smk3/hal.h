@@ -293,6 +293,7 @@ USART6: INTMODULE_USART
 #define AUX2_SERIAL_DMA_RX_CHANNEL          LL_DMAMUX1_REQ_USART3_RX
 #define AUX2_SERIAL_PWR_GPIO                GPIO_PIN(GPIOC, 13) // PC.13
 #if defined(UART4_POSE_AUDIO_BENCH)
+#define AUX2_SERIAL_BLUETOOTH_MAX_BAUD       4000000U
 #define AUX2_SERIAL_EN_GPIO                 GPIO_PIN(GPIOE, 6)  // PE.06, active low
 #endif
 #endif

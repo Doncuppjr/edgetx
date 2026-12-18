@@ -38,6 +38,7 @@ enum BluetoothStates {
   BLUETOOTH_STATE_OFF,
   BLUETOOTH_STATE_FACTORY_BAUDRATE_INIT,
   BLUETOOTH_STATE_BAUDRATE_SENT,
+  BLUETOOTH_STATE_BAUDRATE_PROBE,
   BLUETOOTH_STATE_BAUDRATE_INIT,
   BLUETOOTH_STATE_NAME_SENT,
   BLUETOOTH_STATE_POWER_SENT,
@@ -104,7 +105,9 @@ struct TrainerDiagnostics {
 };
 
 #if defined(UART4_POSE_AUDIO_BENCH)
-enum BluetoothInput : uint8_t { BT_INPUT_AUTO, BT_INPUT_TRAINER, BT_INPUT_TRACKER };
+enum BluetoothInput : uint8_t {
+    BT_INPUT_AUTO, BT_INPUT_TRAINER, BT_INPUT_TRACKER, BT_INPUT_TRACKER_AND_TRAINER
+};
 enum BluetoothUartBaud : uint8_t { BT_BAUD_AUTO, BT_BAUD_115200 };
 #endif
 
@@ -144,6 +147,10 @@ class Bluetooth
     uint16_t latPrevious = 1500;
 #endif
     TrainerDiagnostics trainerDiagnostics;
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+    bool headTrackingValid() const;
+    int16_t headTrackingValue(unsigned axis) const { return headTrackingAxes[axis]; }
+#endif
     void writeString(const char * str);
     char * readline(bool error_reset = true);
     void write(const uint8_t * data, uint8_t length);
@@ -152,6 +159,9 @@ class Bluetooth
     void wakeup();
 #if !defined(PCBX9E)
     void receiveTrainerBeforeMixer();
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+    void sendRioAfterMixer();
+#endif
 #endif
     enum UpdateMethod : uint8_t { UPDATE_NONE=0, UPDATE_WIFI=1, UPDATE_BLE=2, UPDATE_UART=4, UPDATE_NRF_BLE=16 };
     void requestOta(UpdateMethod method=UPDATE_WIFI);
@@ -187,6 +197,13 @@ class Bluetooth
 #if defined(UART4_POSE_AUDIO_BENCH)
     void processPoseFrame(const uint8_t* buffer);
     bool benchBaudAttempt = false;
+    bool startupCapsQueried = false;
+    uint32_t startupBaud = 0;
+#if defined(PCBTX16SMK3)
+    int16_t headTrackingAxes[3] = {};
+    uint32_t headTrackingLastFrame = 0;
+    bool headTrackingSeen = false;
+#endif
 #endif
     void processTrainerByte(uint8_t data);
     void sendTrainer();
@@ -223,6 +240,7 @@ class Bluetooth
 #if defined(UART4_POSE_AUDIO_BENCH)
     uint8_t activeBluetoothBaud = BT_BAUD_AUTO;
     bool activeBluetoothCentral = false;
+    bool activeBluetoothIndependent = false;
 #endif
     uint8_t crc;
 };

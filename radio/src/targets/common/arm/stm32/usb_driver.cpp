@@ -219,6 +219,15 @@ void usbStop()
 }
 
 
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+extern "C" void usbSoftDisconnect();
+
+void usbDisconnectForReset()
+{
+  if (usbDriverStarted) usbSoftDisconnect();
+}
+#endif
+
 bool usbStarted()
 {
   return usbDriverStarted;

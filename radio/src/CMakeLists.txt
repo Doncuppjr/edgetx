@@ -316,7 +316,7 @@ set(SRC ${SRC} sdcard.cpp rtc.cpp logs.cpp lib_file.cpp)
 
 if(BLUETOOTH)
   add_definitions(-DBLUETOOTH)
-  set(SRC ${SRC} bluetooth.cpp)
+  set(SRC ${SRC} bluetooth.cpp rio_browse.cpp)
 endif()
 
 if(SHUTDOWN_CONFIRMATION)

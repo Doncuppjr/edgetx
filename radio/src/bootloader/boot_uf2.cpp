@@ -22,6 +22,8 @@
 #include "boot.h"
 
 #include "hal/usb_driver.h"
+#include "hal/abnormal_reboot.h"
+#include "timers_driver.h"
 #include "hal/storage.h"
 #include "hal/fatfs_diskio.h"
 #include "os/time.h"
@@ -36,9 +38,17 @@
 
 bool suspendI2CTasks = false;
 
-void bootloaderUF2()
+void bootloaderUF2(bool benchUpdate)
 {
   BootloaderState state = ST_START;
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+  static constexpr uint32_t USB_WRITE_SETTLE_MS = 3000;
+  uint32_t completedAt = 0;
+  const auto completeBenchUpdate = [] {
+    abnormalRebootSetCmd(REBOOT_CMD_BENCH_CLI);
+  };
+  if (benchUpdate) uf2_fat_preserve_bootloader();
+#endif
 
   // register SD storage
   storageInit();
@@ -47,6 +57,9 @@ void bootloaderUF2()
   uint32_t next_frame = time_get_ms();
 
   for (;;) {
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+    if (benchUpdate) watchdogSuspend(300);
+#endif
 
     if (time_get_ms() - next_frame >= FRAME_INTERVAL_MS) {
       next_frame += FRAME_INTERVAL_MS;
@@ -89,6 +102,9 @@ void bootloaderUF2()
           suspendI2CTasks = false;
 
 #endif
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+          if (benchUpdate && state == ST_FLASH_DONE) completeBenchUpdate();
+#endif
           state = (state == ST_FLASH_DONE) ? ST_REBOOT : ST_START;
         } else {
           auto wr_st = uf2_fat_get_state();
@@ -108,6 +124,15 @@ void bootloaderUF2()
         } else {
           uint32_t progress = (wr_st->num_written * 100) / wr_st->num_blocks;
           if (wr_st->num_written == wr_st->num_blocks) {
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+            if (benchUpdate &&
+                (!wr_st->app_start_written || !uf2_fat_application_valid())) {
+              uf2_fat_reset_state();
+              state = ST_USB;
+              continue;
+            }
+            completedAt = time_get_ms();
+#endif
             state = ST_FLASH_DONE;
             uf2_fat_reset_state();
           }
@@ -115,6 +140,13 @@ void bootloaderUF2()
         }
       } else if (state == ST_FLASH_DONE) {
         bootloaderDrawScreen(state, 100);
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+        if (benchUpdate && time_get_ms() - completedAt >= USB_WRITE_SETTLE_MS) {
+          completeBenchUpdate();
+          usbDisconnectForReset();
+          state = ST_REBOOT;
+        }
+#endif
       }
 
       lcdRefresh();

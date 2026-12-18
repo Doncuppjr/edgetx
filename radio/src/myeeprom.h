@@ -111,6 +111,10 @@ enum CurveRefType {
 #define LIMIT_STD_PERCENT   100
 #define LIMIT_EXT_MAX       (LIMIT_EXT_PERCENT*10)
 #define LIMIT_STD_MAX       (LIMIT_STD_PERCENT*10)
+constexpr int outputEndpointLimit(bool extended)
+{
+  return extended ? LIMIT_EXT_MAX : LIMIT_STD_MAX;
+}
 #define PPM_CENTER_MAX      500
 #define LIMIT_MAX(lim)                                            \
   (GV_IS_GV_VALUE(lim->max)                                       \

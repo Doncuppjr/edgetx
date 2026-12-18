@@ -798,6 +798,11 @@ char *getSourceString(char (&destRef)[L], mixsrc_t idx, bool defaultOnly)
 #else
     strAppendStringWithIndex(dest, STR_GV, idx + 1);
 #endif
+#if defined(PCBTX16SMK3)
+  } else if (idx >= MIXSRC_HEAD_YAW && idx <= MIXSRC_HEAD_ROLL) {
+    static const char* const names[] = {"Head Yaw", "Head Pitch", "Head Roll"};
+    strncpy(dest, names[idx - MIXSRC_HEAD_YAW], dest_len - 1);
+#endif
   } else if (idx < MIXSRC_FIRST_TIMER) {
     // Built-in sources: TX Voltage (+ battery sensor current/power), Time, GPS (+ reserved)
     const char *src_str;

@@ -188,7 +188,7 @@ void bluetoothBenchAudioReceiverReady(bool ready)
 
 static bool audioTransportConnected()
 {
-  return bluetooth.state == BLUETOOTH_STATE_CONNECTED && bluetoothBenchBaud() == 1000000;
+  return bluetooth.state == BLUETOOTH_STATE_CONNECTED && bluetoothBenchBaud() >= 1000000;
 }
 
 static bool audioReceiverReady(uint32_t now)
@@ -447,6 +447,12 @@ bool bluetoothBenchRxFifo(bool enabled)
 #endif
 }
 
+uint32_t bluetoothStartupBaudLimit()
+{
+  const auto port = bluetoothAux();
+  return port && port->bluetooth_max_baud ? port->bluetooth_max_baud : 1000000;
+}
+
 uint32_t bluetoothBenchBaud()
 {
   const uint32_t irqState = __get_PRIMASK();
@@ -681,6 +687,20 @@ void bluetoothWrite(const void* buffer, uint32_t len)
   if (!_bt_usart_ctx || btMaintenance) return;
   STM32SerialDriver.sendBuffer(_bt_usart_ctx, (const uint8_t*)buffer, len);
 }
+
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+bool bluetoothTryWriteRio(const char* frame, unsigned length)
+{
+  const uint32_t irqState = __get_PRIMASK();
+  __disable_irq();
+  const bool queued = _bt_usart_ctx && !btMaintenance &&
+      STM32SerialDriver.txCompleted(_bt_usart_ctx) &&
+      stm32SerialTrySendFrame(_bt_usart_ctx,
+                             reinterpret_cast<const uint8_t*>(frame), length);
+  if (!irqState) __enable_irq();
+  return queued;
+}
+#endif
 
 int bluetoothRead(uint8_t* data)
 {

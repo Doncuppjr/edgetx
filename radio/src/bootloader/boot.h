@@ -68,7 +68,7 @@ enum BootloaderState {
 void bootloaderMenu();
 
 // non-interactive UF2 bootloader
-void bootloaderUF2();
+void bootloaderUF2(bool benchUpdate = false);
 
 // non-interactive DFU bootloader
 void bootloaderDFU();

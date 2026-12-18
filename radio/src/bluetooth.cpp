@@ -27,6 +27,16 @@
 #include "bluetooth_update_caps.h"
 #include "os/sleep.h"
 #include "trainer.h"
+#if defined(INTERNAL_GPS) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#include "gps_ubx.h"
+#endif
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+#include <atomic>
+#include <algorithm>
+#include "os/time.h"
+#include "os/timer.h"
+#include "pulses/modules_helpers.h"
+#endif
 #if defined(BLUETOOTH_USB_UPDATE)
 #include "hal/usb_driver.h"
 #include "serial.h"
@@ -73,6 +83,119 @@ void Bluetooth::writeString(const char * str)
   bluetoothWrite(_bt_crlf, sizeof(_bt_crlf) - 1);
 }
 
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+static std::atomic<uint32_t> rioMonitorLease{0};
+static std::atomic<uint32_t> ueMonitorLease{0};
+
+static bool receiveRioMonitorRequest(const uint8_t* line, unsigned length)
+{
+  if (length != 5 || (line[4] != '0' && line[4] != '1')) return false;
+  auto* lease = !memcmp(line, "RIO:", 4) ? &rioMonitorLease :
+                !memcmp(line, "UEC:", 4) ? &ueMonitorLease : nullptr;
+  if (!lease) return false;
+  // Leases expire even if Anchor loses power before it can stop the stream.
+  lease->store(line[4] == '1' ? time_get_ms() + 3000 : 0, std::memory_order_relaxed);
+  return true;
+}
+
+static std::atomic<uint32_t> rioBrowseRequest{0};
+static std::atomic<uint32_t> rioFreshLease{0};
+static uint32_t rioClockReceive = 0;
+static std::atomic<unsigned> rioClockPending{0};
+
+bool bluetoothRioFreshFormat()
+{
+  const auto expires = rioFreshLease.load(std::memory_order_relaxed);
+  return expires && int32_t(expires - time_get_ms()) > 0;
+}
+
+bool bluetoothTakeRioClock(uint8_t& token, uint32_t& received)
+{
+  const auto pending = rioClockPending.load(std::memory_order_acquire);
+  if (!pending) return false;
+  token = pending - 1;
+  received = rioClockReceive;
+  rioClockPending.store(0, std::memory_order_release);
+  return true;
+}
+
+// Single producer (UART parser), single consumer (menus task).
+static uint8_t rioInputEdit[7];
+static std::atomic<bool> rioInputEditReady{false};
+
+static bool receiveRioInputEdit(const uint8_t* line, unsigned length)
+{
+  if (length != 11 || line[0] != 'E') return false;
+  static constexpr char alphabet[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  uint8_t request[7];
+  uint32_t bits = 0;
+  unsigned available = 0;
+  unsigned written = 0;
+  for (unsigned i = 1; i < length; ++i) {
+    const char* digit = strchr(alphabet, line[i]);
+    if (!line[i] || !digit) return false;
+    bits = (bits << 6) | unsigned(digit - alphabet);
+    available += 6;
+    if (available >= 8) {
+      available -= 8;
+      request[written++] = bits >> available;
+    }
+  }
+  if ((bits & 0x0f) == 0 && !rioInputEditReady.load(std::memory_order_acquire)) {
+    memcpy(rioInputEdit, request, sizeof(request));
+    rioInputEditReady.store(true, std::memory_order_release);
+  }
+  return true;
+}
+
+bool bluetoothTakeRioInputEdit(uint8_t (&request)[7])
+{
+  if (!rioInputEditReady.load(std::memory_order_acquire)) return false;
+  memcpy(request, rioInputEdit, sizeof(request));
+  rioInputEditReady.store(false, std::memory_order_release);
+  return true;
+}
+
+static int rioHexDigit(uint8_t digit)
+{
+  if (digit >= '0' && digit <= '9') return digit - '0';
+  if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
+  return -1;
+}
+
+static bool receiveRioBrowseRequest(const uint8_t* line, unsigned length)
+{
+  if (length != 10 || line[0] != 'R' || line[1] != 'B') return false;
+  uint32_t request = 0;
+  for (unsigned i = 0; i < 4; ++i) {
+    const int high = rioHexDigit(line[2 + i * 2]);
+    const int low = rioHexDigit(line[3 + i * 2]);
+    if (high < 0 || low < 0) return false;
+    request |= uint32_t(high * 16 + low) << (8 * i);
+  }
+  if ((request & 0xffffff00u) == 0xf17e0000u) {
+    const auto now = time_get_ms();
+    rioFreshLease.store(now + 30000, std::memory_order_relaxed);
+    if (!rioClockPending.load(std::memory_order_acquire)) {
+      rioClockReceive = now;
+      rioClockPending.store((request & 0xffu) + 1, std::memory_order_release);
+    }
+    return true;
+  }
+  if (((request >> 8) & 0xff) <= 5)
+    rioBrowseRequest.store(request | 0x8000u, std::memory_order_release);
+  return true;
+}
+
+bool bluetoothTakeRioBrowseRequest(uint32_t& request)
+{
+  const auto pending = rioBrowseRequest.exchange(0, std::memory_order_acquire);
+  request = pending & ~0x8000u;
+  return pending != 0;
+}
+#endif
+
 char * Bluetooth::readline(bool error_reset)
 {
   uint8_t byte;
@@ -106,6 +229,14 @@ char * Bluetooth::readline(bool error_reset)
 
     if (byte == '\n') {
       if (bufferIndex > 2 && buffer[bufferIndex-1] == '\r') {
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+        if (receiveRioMonitorRequest(buffer, bufferIndex - 1) ||
+            receiveRioBrowseRequest(buffer, bufferIndex - 1) ||
+            receiveRioInputEdit(buffer, bufferIndex - 1)) {
+          bufferIndex = 0;
+          continue;
+        }
+#endif
         buffer[bufferIndex-1] = '\0';
         bufferIndex = 0;
         BLUETOOTH_TRACE("BT< %s" CRLF, buffer);
@@ -159,6 +290,16 @@ void Bluetooth::processTrainerFrame(const uint8_t * buffer)
 }
 
 #if defined(UART4_POSE_AUDIO_BENCH)
+#if defined(PCBTX16SMK3)
+bool Bluetooth::headTrackingValid() const
+{
+  return headTrackingSeen && state == BLUETOOTH_STATE_CONNECTED &&
+         g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
+         g_eeGeneral.bluetoothInput != BT_INPUT_TRAINER &&
+         uint32_t(get_tmr10ms() - headTrackingLastFrame) < 25;
+}
+#endif
+
 void Bluetooth::processPoseFrame(const uint8_t* buffer)
 {
   int16_t channels[3];
@@ -174,6 +315,28 @@ void Bluetooth::processPoseFrame(const uint8_t* buffer)
     }
     channels[axis] = (1500 * 18000 + int32_t(angle) * 512) / 18000 - 1500;
   }
+#if defined(PCBTX16SMK3)
+  // Pose v1 is roll, pitch, yaw on the wire.
+  headTrackingAxes[0] = channels[2] * 2;
+  headTrackingAxes[1] = channels[1] * 2;
+  headTrackingAxes[2] = channels[0] * 2;
+  headTrackingLastFrame = get_tmr10ms();
+  headTrackingSeen = true;
+  if (g_eeGeneral.bluetoothInput == BT_INPUT_TRACKER_AND_TRAINER ||
+      g_model.trainerData.mode != TRAINER_MODE_MASTER_BLUETOOTH) {
+#if defined(DEBUG_TRAINER_TIMING)
+    ++poseDecoded;
+    const uint8_t tag = buffer[8];
+    if (tag) {
+      poseRxTrace[tag] |= 1;
+      const uint32_t write = latWriteCount;
+      latRing[write % LAT_RING_SIZE] = {timersGetUsTick(), tag, 0, 0};
+      latWriteCount = write + 1;
+    }
+#endif
+    return;
+  }
+#endif
   for (unsigned axis = 0; axis < 3; ++axis) trainerInput[axis] = channels[axis];
   for (unsigned channel = 3; channel < BLUETOOTH_TRAINER_CHANNELS; ++channel)
     trainerInput[channel] = 0;
@@ -249,6 +412,14 @@ void Bluetooth::appendTrainerByte(uint8_t data)
     buffer[bufferIndex++] = data;
     // we check for "DisConnected", but the first byte could be altered (if received in state STATE_DATA_XOR)
     if (data == '\n') {
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+      if ((bufferIndex == 7 && buffer[5] == '\r' && receiveRioMonitorRequest(buffer, 5)) ||
+          (bufferIndex == 12 && buffer[10] == '\r' && receiveRioBrowseRequest(buffer, 10)) ||
+          (bufferIndex == 13 && buffer[11] == '\r' && receiveRioInputEdit(buffer, 11))) {
+        bufferIndex = 0;
+        return;
+      }
+#endif
       if (bufferIndex >= 13) {      
         if (!strncmp((char *)&buffer[bufferIndex-13], "isConnected", 11)) {
           BLUETOOTH_TRACE("BT< DisConnected" CRLF);
@@ -337,9 +508,17 @@ void Bluetooth::processTrainerByte(uint8_t data)
     if (crc == buffer[BLUETOOTH_PACKET_SIZE - 1]) {
       if (buffer[0] == TRAINER_FRAME) {
 #if defined(UART4_POSE_AUDIO_BENCH)
-        if (g_eeGeneral.bluetoothInput != BT_INPUT_TRACKER)
+        if (g_eeGeneral.bluetoothInput != BT_INPUT_TRACKER &&
+            g_eeGeneral.bluetoothInput != BT_INPUT_TRACKER_AND_TRAINER &&
+            g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH)
 #endif
           processTrainerFrame(buffer);
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+      } else if (buffer[0] == 0x93 &&
+                 g_eeGeneral.bluetoothInput == BT_INPUT_TRACKER_AND_TRAINER &&
+                 g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH) {
+        processTrainerFrame(buffer);
+#endif
 #if defined(UART4_POSE_AUDIO_BENCH)
       } else if (buffer[0] == 0x92 && buffer[1] == 1 &&
                  g_eeGeneral.bluetoothInput != BT_INPUT_TRAINER) {
@@ -619,11 +798,418 @@ void Bluetooth::receiveTrainerBeforeMixer()
 {
   if (state == BLUETOOTH_STATE_CONNECTED &&
       g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
+#if defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+      g_model.trainerData.mode != TRAINER_MODE_SLAVE_BLUETOOTH &&
+#else
       g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH &&
-      !otaRequested && !otaCancelRequested && !bluetoothIsWriting()) {
+#endif
+      !otaRequested && !otaCancelRequested
+#if !defined(UART4_POSE_AUDIO_BENCH) || defined(SIMU)
+      && !bluetoothIsWriting()
+#endif
+      ) {
+    // The routed Anchor UART has independent RX and TX. A queued GPS or
+    // audio frame must not defer incoming poses on that full-duplex link.
     receiveTrainer();
   }
 }
+
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+static void rioPut(uint8_t* packet, unsigned offset, uint32_t value, unsigned bytes)
+{
+  for (unsigned i = 0; i < bytes; ++i)
+    packet[offset + i] = uint8_t(value >> (i * 8));
+}
+
+// Background code prepares frames. The mixer only attempts to queue them.
+struct RioFrame {
+  char line[49];
+  tmr10ms_t preparedAt;
+};
+template <size_t N, size_t L>
+static void rioEncodeLine(const uint8_t (&packet)[N], const char* prefix, char (&line)[L])
+{
+  static constexpr char hex[] = "0123456789abcdef";
+  const auto prefixLen = L - 2 * N - 2;
+  memcpy(line, prefix, prefixLen);
+  for (unsigned i = 0; i < N; ++i) {
+    line[prefixLen + i * 2] = hex[packet[i] >> 4];
+    line[prefixLen + 1 + i * 2] = hex[packet[i] & 15];
+  }
+  line[L - 2] = '\r';
+  line[L - 1] = '\n';
+}
+
+static std::atomic<bool> rioLinkActive{false};
+static std::atomic<bool> rioMonitorManual{false};
+static std::atomic<bool> rioMonitorLinkActive{false};
+// The timer replaces the pending sample. Neither producer nor mixer waits.
+static std::atomic_flag rioMonitorAccess = ATOMIC_FLAG_INIT;
+static bool rioMonitorReady = false;
+static uint32_t rioMonitorSampleAt;
+static std::atomic<uint32_t> rioMonitorSent{0};
+static RioFrame rioMonitorFrame;
+static struct {
+  int16_t channels[8];
+  uint32_t publishedAt;
+  bool ready;
+} rioMixerOutput;
+
+static struct {
+  char line[78];
+  tmr10ms_t preparedAt;
+} ueMonitorFrame;
+static std::atomic<bool> ueMonitorReady{false};
+
+static timer_handle_t rioMonitorTimer;
+static std::atomic<unsigned> rioMonitorPeriod{5};
+
+static bool rioLeaseActive(const std::atomic<uint32_t>& lease, uint32_t now)
+{
+  const auto expiry = lease.load(std::memory_order_relaxed);
+  return expiry && int32_t(expiry - now) > 0;
+}
+
+bool bluetoothRioMonitorWanted()
+{
+  return rioMonitorManual.load(std::memory_order_relaxed) ||
+         rioLeaseActive(rioMonitorLease, time_get_ms());
+}
+
+uint32_t bluetoothRioMonitorSent()
+{
+  return rioMonitorSent.load(std::memory_order_relaxed);
+}
+
+// The timer callback is bounded and never waits on the UART or UI task.
+static void prepareRioMonitor(timer_handle_t*)
+{
+  if (!rioMonitorLinkActive.load(std::memory_order_relaxed)) return;
+  const auto now = time_get_ms();
+  static uint32_t lastUeSample;
+  const bool rio = bluetoothRioMonitorWanted();
+  const bool ue = uint32_t(now - lastUeSample) >= 19 && rioLeaseActive(ueMonitorLease, now) && !ueMonitorReady.load(std::memory_order_acquire);
+  if (!rio && !ue) return;
+
+  static uint32_t lastSample;
+  // Skip catch-up callbacks after a stall. Each frame represents current state.
+  if (uint32_t(now - lastSample) < rioMonitorPeriod.load(std::memory_order_relaxed) / 2) return;
+  lastSample = now;
+  const auto tick = get_tmr10ms();
+
+  auto output = decltype(rioMixerOutput){};
+  if (rio && !rioMonitorAccess.test_and_set(std::memory_order_acquire)) {
+    output = rioMixerOutput;
+    rioMonitorAccess.clear(std::memory_order_release);
+  }
+  if (output.ready) {
+    static uint16_t sequence;
+    const bool stamped = bluetoothRioFreshFormat();
+    uint8_t packet[20] = {1, uint8_t(stamped ? 13 : 4)};
+    rioPut(packet, 2, sequence++, 2);
+    if (stamped) {
+      rioPut(packet, 4, output.publishedAt, 4);
+      for (unsigned i = 0, at = 8; i < 8; i += 2, at += 3) {
+        const int first = std::clamp<int>(output.channels[i], -2048, 2047);
+        const int second = std::clamp<int>(output.channels[i + 1], -2048, 2047);
+        rioPut(packet, at, (uint32_t(first) & 0xfff) | ((uint32_t(second) & 0xfff) << 12), 3);
+      }
+    } else {
+      for (unsigned i = 0; i < 8; ++i)
+        rioPut(packet, 4 + i * 2, uint16_t(output.channels[i]), 2);
+    }
+    RioFrame frame;
+    rioEncodeLine(packet, "AT+RIO=", frame.line);
+    frame.preparedAt = tick;
+    if (!rioMonitorAccess.test_and_set(std::memory_order_acquire)) {
+      rioMonitorFrame = frame;
+      rioMonitorSampleAt = now;
+      rioMonitorReady = true;
+      rioMonitorAccess.clear(std::memory_order_release);
+    }
+  }
+  if (ue) {
+    lastUeSample = now;
+    static uint16_t sequence;
+    uint8_t packet[34];
+    rioPut(packet, 0, sequence++, 2);
+    for (unsigned i = 0; i < 16; ++i) {
+      rioPut(packet, 2 + i * 2, uint16_t(channelOutputs[i]), 2);
+    }
+    rioEncodeLine(packet, "AT+UECH=", ueMonitorFrame.line);
+    ueMonitorFrame.preparedAt = tick;
+    ueMonitorReady.store(true, std::memory_order_release);
+  }
+}
+
+void bluetoothRioMonitorInit()
+{
+  timer_create(&rioMonitorTimer, prepareRioMonitor, "RIO monitor", 5, true);
+  timer_start(&rioMonitorTimer);
+}
+
+unsigned bluetoothRioMonitorRate()
+{
+  return 1000 / rioMonitorPeriod.load(std::memory_order_relaxed);
+}
+
+bool bluetoothRioMonitorRateSet(unsigned hz)
+{
+  if (hz != 50 && hz != 100 && hz != 200) return false;
+  const auto period = 1000 / hz;
+  if (timer_set_period(&rioMonitorTimer, period)) return false;
+  rioMonitorPeriod.store(period, std::memory_order_relaxed);
+  return true;
+}
+
+void bluetoothRioMonitorSet(bool enabled)
+{
+  rioMonitorManual.store(enabled, std::memory_order_relaxed);
+}
+
+#if defined(INTERNAL_GPS) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+static RioFrame rioGpsFrame;
+static std::atomic<bool> rioGpsReady{false};
+
+void bluetoothPrepareRioGps()
+{
+  if (!rioLinkActive.load(std::memory_order_relaxed) ||
+      rioGpsReady.load(std::memory_order_acquire)) return;
+  const auto now = get_tmr10ms();
+  static tmr10ms_t lastSummary;
+  static uint32_t lastSequence = UINT32_MAX;
+  static uint8_t nextSatellite;
+  static bool positionPending;
+  uint8_t packet[20] = {1};
+  const auto* navSat = gpsGetNavSat();
+  const uint32_t sequence = gpsData.ubxSatCount;
+  const bool satFresh = navSat && uint32_t(now - navSat->tick) <= GPS_NAV_SAT_MAX_AGE;
+  const uint8_t count = satFresh ? std::min(navSat->reported, GPS_NAV_SAT_CAPACITY) : 0;
+  const bool fix = gpsNavigationFresh() && gpsData.fix;
+  if (uint32_t(now - lastSummary) >= 100) {
+    const auto config = gpsUbxGetSettings();
+    lastSummary = now;
+    positionPending = true;
+    packet[1] = 1;
+    packet[2] = (gpsGetProtocol() != GPS_PROTOCOL_AUTO ? 1 : 0) |
+                (fix ? 2 : 0) | (satFresh ? 4 : 0) | (config.fresh ? 8 : 0);
+    packet[3] = gpsData.ubxFixType;
+    packet[4] = satFresh ? navSat->used : gpsData.numSat;
+    packet[5] = satFresh ? navSat->reported : 0;
+    packet[6] = satFresh ? navSat->maxCn0 : 0;
+    packet[7] = config.constellations;
+    rioPut(packet, 8, gpsMeasuredPvtIntervalMs(), 2);
+    rioPut(packet, 10, std::min<uint32_t>(uint32_t(config.measurementMs) * config.navRatio, 65535u), 2);
+    rioPut(packet, 12, config.fresh ? config.baud : gpsData.ubxUartBaud, 4);
+    rioPut(packet, 16, sequence, 2);
+    packet[18] = count;
+  } else if (positionPending) {
+    positionPending = false;
+    if (!fix) return;
+    packet[1] = 2;
+    rioPut(packet, 2, gpsData.latitude, 4);
+    rioPut(packet, 6, gpsData.longitude, 4);
+    rioPut(packet, 10, gpsData.altitude, 4);
+  } else {
+    if (!satFresh) {
+      lastSequence = UINT32_MAX;
+      return;
+    }
+    if (sequence != lastSequence) {
+      lastSequence = sequence;
+      nextSatellite = 0;
+    }
+    if (nextSatellite >= count) return;
+    packet[1] = 3;
+    rioPut(packet, 2, sequence, 2);
+    packet[4] = nextSatellite;
+    packet[5] = count;
+    for (unsigned offset = 6; offset < sizeof(packet) && nextSatellite < count; offset += 7) {
+      const auto& sat = navSat->satellites[nextSatellite++];
+      packet[offset] = sat.gnssId;
+      packet[offset + 1] = sat.svId;
+      packet[offset + 2] = sat.cn0;
+      packet[offset + 3] = uint8_t(sat.elevation);
+      rioPut(packet, offset + 4, uint16_t(sat.azimuth), 2);
+      packet[offset + 6] = (sat.flags & 8u) != 0;
+    }
+  }
+  rioEncodeLine(packet, "AT+RIO=", rioGpsFrame.line);
+  rioGpsFrame.preparedAt = now;
+  rioGpsReady.store(true, std::memory_order_release);
+}
+
+#endif
+
+static RioFrame rioLiveFrame;
+static std::atomic<bool> rioLiveReady{false};
+
+bool bluetoothQueueRioLive(const uint8_t (&packet)[20])
+{
+  if (!rioMonitorLinkActive.load(std::memory_order_relaxed) ||
+      rioLiveReady.load(std::memory_order_acquire)) return false;
+  rioEncodeLine(packet, "AT+RIO=", rioLiveFrame.line);
+  rioLiveFrame.preparedAt = get_tmr10ms();
+  rioLiveReady.store(true, std::memory_order_release);
+  return true;
+}
+
+static RioFrame rioBrowseFrame;
+static std::atomic<bool> rioBrowseReady{false};
+
+bool bluetoothQueueRioBrowse(const uint8_t (&packet)[20])
+{
+  if (!rioMonitorLinkActive.load(std::memory_order_relaxed) ||
+      rioBrowseReady.load(std::memory_order_acquire)) return false;
+  rioEncodeLine(packet, "AT+RIO=", rioBrowseFrame.line);
+  rioBrowseFrame.preparedAt = get_tmr10ms();
+  rioBrowseReady.store(true, std::memory_order_release);
+  return true;
+}
+
+// The menus task prepares one complete read-only snapshot. All three
+// packets carry the same sequence so a receiver can discard partial updates.
+static struct {
+  char lines[3][49];
+  tmr10ms_t preparedAt;
+} rioModel;
+static std::atomic<unsigned> rioModelPending{0};
+
+static void rioModelText(uint8_t type, uint8_t sequence, const char* source,
+                         size_t capacity, char (&line)[49])
+{
+  uint8_t packet[20] = {1, type, sequence};
+  const size_t maxLength = std::min(capacity, sizeof(packet) - 4);
+  size_t length = strnlen(source, maxLength);
+  while (length && source[length - 1] == ' ') --length;
+  packet[3] = length;
+  memcpy(packet + 4, source, length);
+  rioEncodeLine(packet, "AT+RIO=", line);
+}
+
+void bluetoothPrepareRioModel()
+{
+  if (!rioMonitorLinkActive.load(std::memory_order_relaxed) ||
+      rioModelPending.load(std::memory_order_acquire)) return;
+
+  static tmr10ms_t lastSnapshot;
+  static uint8_t sequence;
+  const auto now = get_tmr10ms();
+  if (tmr10ms_t(now - lastSnapshot) < 50) return;
+  lastSnapshot = now;
+  ++sequence;
+
+  // Same active model and filename sources used by model.getInfo and by
+  // the UltraEdge getters. No storage access is needed for this page.
+  static_assert(LEN_MODEL_NAME <= 16 && LEN_MODEL_FILENAME <= 16);
+  rioModelText(5, sequence, g_model.header.name, LEN_MODEL_NAME, rioModel.lines[0]);
+#if defined(STORAGE_MODELSLIST)
+  rioModelText(7, sequence, g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME,
+               rioModel.lines[1]);
+#else
+  char filename[MODELIDX_STRLEN + sizeof(YAML_EXT)];
+  getModelNumberStr(g_eeGeneral.currModel, filename);
+  strcat(filename, YAML_EXT);
+  rioModelText(7, sequence, filename, sizeof(filename), rioModel.lines[1]);
+#endif
+
+  uint8_t settings[20] = {1, 6, sequence};
+  settings[3] = (TELEMETRY_STREAMING() ? 1 : 0) |
+                (!g_model.disableThrottleWarning ? 2 : 0) |
+                (g_model.throttleReversed ? 4 : 0) |
+                (g_model.extendedLimits ? 8 : 0) |
+                (isModuleELRS(INTERNAL_MODULE) ? 16 : 0) |
+                (isModuleELRS(EXTERNAL_MODULE) ? 32 : 0);
+  settings[4] = g_model.trainerData.mode;
+  settings[5] = g_eeGeneral.stickMode + 1;
+  settings[14] = getFlightMode();
+  const auto putModule = [&settings](unsigned offset, uint8_t index) {
+    const auto& module = g_model.moduleData[index];
+    settings[offset] = module.type;
+    if (module.type != MODULE_TYPE_NONE) {
+      settings[offset + 1] = module.channelsStart + 1;
+      settings[offset + 2] = sentModuleChannels(index);
+    }
+    settings[offset + 3] = isModuleModelIndexAvailable(index)
+                           ? g_model.header.modelId[index] : 255;
+  };
+  putModule(6, INTERNAL_MODULE);
+  putModule(10, EXTERNAL_MODULE);
+  rioEncodeLine(settings, "AT+RIO=", rioModel.lines[2]);
+  rioModel.preparedAt = now;
+  rioModelPending.store(3, std::memory_order_release);
+}
+
+void Bluetooth::sendRioAfterMixer()
+{
+  const bool active = state == BLUETOOTH_STATE_CONNECTED &&
+                      g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
+                      g_model.trainerData.mode != TRAINER_MODE_SLAVE_BLUETOOTH &&
+                      !otaRequested && !otaCancelRequested;
+  rioLinkActive.store(active, std::memory_order_relaxed);
+  const bool monitorActive = g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
+      g_model.trainerData.mode != TRAINER_MODE_SLAVE_BLUETOOTH &&
+      !otaRequested && !otaCancelRequested &&
+      (active || state == BLUETOOTH_STATE_IDLE ||
+       state == BLUETOOTH_STATE_CONNECT_SENT || state == BLUETOOTH_STATE_DISCONNECTED);
+  rioMonitorLinkActive.store(monitorActive, std::memory_order_relaxed);
+
+  const auto now = get_tmr10ms();
+#if defined(INTERNAL_GPS) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+  if (rioGpsReady.load(std::memory_order_acquire) &&
+      (!active || tmr10ms_t(now - rioGpsFrame.preparedAt) > 25 ||
+       bluetoothTryWriteRio(rioGpsFrame.line, sizeof(rioGpsFrame.line)))) {
+    rioGpsReady.store(false, std::memory_order_release);
+  }
+#endif
+  if (ueMonitorReady.load(std::memory_order_acquire) &&
+      (!monitorActive || tmr10ms_t(now - ueMonitorFrame.preparedAt) >= 2 ||
+       !rioLeaseActive(ueMonitorLease, time_get_ms()) ||
+       bluetoothTryWriteRio(ueMonitorFrame.line, sizeof(ueMonitorFrame.line)))) {
+    ueMonitorReady.store(false, std::memory_order_release);
+  }
+  const bool monitorWanted = monitorActive && bluetoothRioMonitorWanted();
+  if (!rioMonitorAccess.test_and_set(std::memory_order_acquire)) {
+    if (monitorWanted) {
+      memcpy(rioMixerOutput.channels, channelOutputs, sizeof(rioMixerOutput.channels));
+      rioMixerOutput.publishedAt = time_get_ms();
+    }
+    rioMixerOutput.ready = monitorWanted;
+    if (rioMonitorReady) {
+      if (!monitorWanted || time_get_ms() - rioMonitorSampleAt >= rioMonitorPeriod.load(std::memory_order_relaxed)) {
+        rioMonitorReady = false;
+      } else if (bluetoothTryWriteRio(rioMonitorFrame.line, sizeof(rioMonitorFrame.line))) {
+        rioMonitorSent.fetch_add(1, std::memory_order_relaxed);
+        rioMonitorReady = false;
+      }
+    }
+    rioMonitorAccess.clear(std::memory_order_release);
+  }
+
+  const auto pending = rioModelPending.load(std::memory_order_acquire);
+  if (pending) {
+    if (!monitorActive || tmr10ms_t(now - rioModel.preparedAt) > 25) {
+      rioModelPending.store(0, std::memory_order_release);
+    } else {
+      const auto& line = rioModel.lines[3 - pending];
+      if (bluetoothTryWriteRio(line, sizeof(line))) {
+        rioModelPending.store(pending - 1, std::memory_order_release);
+      }
+    }
+  }
+
+  if (rioBrowseReady.load(std::memory_order_acquire) &&
+      (!monitorActive || tmr10ms_t(now - rioBrowseFrame.preparedAt) > 25 ||
+       bluetoothTryWriteRio(rioBrowseFrame.line, sizeof(rioBrowseFrame.line)))) {
+    rioBrowseReady.store(false, std::memory_order_release);
+  }
+  if (rioLiveReady.load(std::memory_order_acquire) &&
+      (!monitorActive || tmr10ms_t(now - rioLiveFrame.preparedAt) >= 10 ||
+       bluetoothTryWriteRio(rioLiveFrame.line, sizeof(rioLiveFrame.line)))) {
+    rioLiveReady.store(false, std::memory_order_release);
+  }
+}
+#endif
 
 void Bluetooth::wakeup()
 {
@@ -691,10 +1277,17 @@ void Bluetooth::wakeup()
       uint8_t(BLUETOOTH_OFF) : g_eeGeneral.bluetoothMode;
   const bool central = selectedMode == BLUETOOTH_TRAINER &&
                        g_model.trainerData.mode != TRAINER_MODE_SLAVE_BLUETOOTH;
+#if defined(PCBTX16SMK3)
+  const bool independent = central && g_eeGeneral.bluetoothInput == BT_INPUT_TRACKER_AND_TRAINER;
+#else
+  const bool independent = false;
+#endif
   const bool configChanged = activeBluetoothBaud != g_eeGeneral.bluetoothBaudrate ||
-                             activeBluetoothCentral != central;
+                             activeBluetoothCentral != central ||
+                             activeBluetoothIndependent != independent;
   activeBluetoothBaud = g_eeGeneral.bluetoothBaudrate;
   activeBluetoothCentral = central;
+  activeBluetoothIndependent = independent;
 #else
   const uint8_t selectedMode = g_eeGeneral.bluetoothMode;
   const bool configChanged = false;
@@ -886,18 +1479,65 @@ void Bluetooth::wakeup()
     bluetoothInit(BLUETOOTH_FACTORY_BAUDRATE, true);
     state = BLUETOOTH_STATE_FACTORY_BAUDRATE_INIT;
 #if defined(UART4_POSE_AUDIO_BENCH)
+    startupCapsQueried = false;
+    startupBaud = 0;
     benchBaudAttempt = !otaRequested &&
                        g_eeGeneral.bluetoothBaudrate != BT_BAUD_115200 &&
                        initAttemptCount <= 2 && central;
     // Allow Anchor to boot after its enable signal or AUX power is switched on.
-    wakeupTime = now + 50; // 500 ms
+    wakeupTime = now + (benchBaudAttempt && bluetoothStartupBaudLimit() > 1000000 ? 90 : 50);
     return;
 #endif
   }
 
   if (state == BLUETOOTH_STATE_FACTORY_BAUDRATE_INIT) {
 #if defined(UART4_POSE_AUDIO_BENCH)
-    writeString(benchBaudAttempt ? "AT+BAUD1M" : "AT+BAUD4");
+    if (benchBaudAttempt) {
+      if (!startupCapsQueried) {
+        bufferIndex = 0;
+        readline(false);
+        bufferIndex = 0;
+        writeString("AT+CAPS?");
+        startupCapsQueried = true;
+        wakeupTime = now + 25;
+        return;
+      }
+      const char* line;
+      while ((line = readline(false)) != nullptr) {
+        if (strncmp(line, "OK+CAPS:1,", 10)) continue;
+        const uint32_t maximum = bluetoothStartupBaudLimit();
+        const char* token = line + 10;
+        while (*token) {
+          const char* end = strchr(token, ',');
+          const auto size = end ? size_t(end - token) : strlen(token);
+          uint32_t baud = 0;
+          if (size == 11 && !memcmp(token, "BAUD4000000", size)) baud = 4000000;
+          if (size == 11 && !memcmp(token, "BAUD1000000", size)) baud = 1000000;
+          if (size == 10 && !memcmp(token, "BAUD115200", size)) baud = 115200;
+          if (baud <= maximum && baud > startupBaud &&
+              (baud < 4000000 || initAttemptCount == 1))
+            startupBaud = baud;
+          if (!end) break;
+          token = end + 1;
+        }
+        break;
+      }
+      if (!startupBaud && tmr10ms_t(now - initStateEntered) < 75) {
+        // A module that just powered up may miss the first command.
+        bufferIndex = 0;
+        writeString("AT+CAPS?");
+        wakeupTime = now + 25;
+        return;
+      }
+    }
+    if (startupBaud) {
+      char command[24];
+      snprintf(command, sizeof(command), "AT+BAUD=%lu", (unsigned long)startupBaud);
+      writeString(command);
+    } else {
+      bufferIndex = 0;
+      writeString(benchBaudAttempt ? "AT+BAUD1M" : "AT+BAUD4");
+    }
 #else
     writeString("AT+BAUD4");
 #endif
@@ -906,6 +1546,19 @@ void Bluetooth::wakeup()
   }
   else if (state == BLUETOOTH_STATE_BAUDRATE_SENT) {
 #if defined(UART4_POSE_AUDIO_BENCH)
+    if (startupBaud) {
+      char expected[24];
+      snprintf(expected, sizeof(expected), "OK+BAUD:%lu", (unsigned long)startupBaud);
+      const char* line;
+      while ((line = readline(false)) != nullptr) {
+        if (strcmp(line, expected)) continue;
+        bluetoothInit(startupBaud, true);
+        state = BLUETOOTH_STATE_BAUDRATE_PROBE;
+        wakeupTime = now + 5;
+        return;
+      }
+      return;
+    }
     bluetoothInit(benchBaudAttempt ? 1000000 : BLUETOOTH_DEFAULT_BAUDRATE, true);
 #else
     bluetoothInit(BLUETOOTH_DEFAULT_BAUDRATE, true);
@@ -914,10 +1567,27 @@ void Bluetooth::wakeup()
     readline(false);
     wakeupTime = now + 10; /* 100ms */
   }
+#if defined(UART4_POSE_AUDIO_BENCH)
+  else if (state == BLUETOOTH_STATE_BAUDRATE_PROBE) {
+    const char* line;
+    while ((line = readline(false)) != nullptr) {
+      if (!strcmp(line, "OK")) {
+        state = BLUETOOTH_STATE_BAUDRATE_INIT;
+        return;
+      }
+    }
+    writeString("AT");
+    wakeupTime = now + 10;
+  }
+#endif
   else if (state == BLUETOOTH_STATE_CONNECTED) {
     // The mixer drains master trainer data immediately before calculations.
+#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+    if (!central) {
+#else
     if (g_eeGeneral.bluetoothMode != BLUETOOTH_TRAINER ||
         g_model.trainerData.mode != TRAINER_MODE_MASTER_BLUETOOTH) {
+#endif
       if (g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER && g_model.trainerData.mode == TRAINER_MODE_SLAVE_BLUETOOTH) {
         sendTrainer();
         wakeupTime = now + 2; /* 20ms */
@@ -985,14 +1655,14 @@ void Bluetooth::wakeup()
         state = BLUETOOTH_STATE_OTA_WAIT_ACK;
       } else {
 #if defined(UART4_POSE_AUDIO_BENCH)
-        if (central)
+        writeString(central ? (independent ? "AT+ROLE1I" : "AT+ROLE1") : "AT+ROLE0");
 #else
         if (g_eeGeneral.bluetoothMode == BLUETOOTH_TRAINER &&
             g_model.trainerData.mode == TRAINER_MODE_MASTER_BLUETOOTH)
-#endif
           writeString("AT+ROLE1");
         else
           writeString("AT+ROLE0");
+#endif
         usbRoleAckSeen = false;
         state = BLUETOOTH_STATE_ROLE_SENT;
       }
@@ -1014,6 +1684,12 @@ void Bluetooth::wakeup()
       initAttemptCount = 0;
       initExhausted = false;
       initEverCompleted = true;
+#if defined(UART4_POSE_AUDIO_BENCH)
+    } else if (independent && line && !strcmp(line, "Ready:UART") &&
+               (state == BLUETOOTH_STATE_IDLE || state == BLUETOOTH_STATE_CONNECT_SENT ||
+                state == BLUETOOTH_STATE_DISCOVER_END || state == BLUETOOTH_STATE_DISCONNECTED)) {
+      state = BLUETOOTH_STATE_CONNECTED;
+#endif
     } else if (state == BLUETOOTH_STATE_DISCOVER_REQUESTED) {
       writeString("AT+DISC?");
       state = BLUETOOTH_STATE_DISCOVER_SENT;

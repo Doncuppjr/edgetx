@@ -33,4 +33,5 @@ typedef struct {
     void* hw_def;
     void (*set_pwr)(uint8_t on);
     void (*set_enable)(uint8_t on);
+    uint32_t bluetooth_max_baud; // Zero keeps the default Bluetooth limit.
 } etx_serial_port_t;

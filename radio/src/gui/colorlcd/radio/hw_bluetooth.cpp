@@ -147,12 +147,26 @@ BluetoothConfigWindow::BluetoothConfigWindow(Window* parent, FlexGridLayout& gri
   };
 #if defined(UART4_POSE_AUDIO_BENCH)
   new Choice(box, rect_t{}, std::vector<std::string>{
-      "Off", "Telemetry", "Auto (trainer / tracker)", "Trainer", "Head tracker"},
-      0, 4, [] {
+      "Off", "Telemetry", "Auto (trainer / tracker)", "Trainer", "Head tracker"
+#if defined(PCBTX16SMK3)
+      , "Head tracker + trainer"
+#endif
+      },
+      0,
+#if defined(PCBTX16SMK3)
+      5,
+#else
+      4,
+#endif
+      [] {
         if (g_eeGeneral.bluetoothMode != BLUETOOTH_TRAINER)
           return int(g_eeGeneral.bluetoothMode);
         const auto input = g_eeGeneral.bluetoothInput;
+#if defined(PCBTX16SMK3)
+        return 2 + int(input);
+#else
         return input <= BT_INPUT_TRACKER ? 2 + int(input) : 2;
+#endif
       }, [setMode](int value) {
         if (value >= 2) g_eeGeneral.bluetoothInput = value - 2;
         setMode(value >= 2 ? int(BLUETOOTH_TRAINER) : value);
@@ -230,7 +244,7 @@ class BluetoothTool : public Page
     auto baudRow = body->newLine(grid);
     new StaticText(baudRow, rect_t{}, "UART baud");
     new Choice(baudRow, rect_t{}, std::vector<std::string>{
-        "1 M (115200 fallback)", "115200"},
+        "Auto (fastest common)", "115200"},
         BT_BAUD_AUTO, BT_BAUD_115200, [] {
           return g_eeGeneral.bluetoothBaudrate == BT_BAUD_115200 ?
               BT_BAUD_115200 : BT_BAUD_AUTO;
@@ -356,7 +370,7 @@ class BluetoothTool : public Page
     if (serialBluetoothPort() < 0) unavailable = "Assign an AUX port to Bluetooth";
     else if (g_eeGeneral.bluetoothMode == BLUETOOTH_OFF) unavailable = "Bluetooth is off";
     else if (bluetooth.state == BLUETOOTH_STATE_CONNECTED) {
-      unavailable = bluetoothBenchBaud() == 1000000 ?
+      unavailable = bluetoothBenchBaud() >= 1000000 ?
           "Connected module has not reported audio support" : "Anchor audio requires 1 Mbaud";
     }
     const char* message = !available ? unavailable :
