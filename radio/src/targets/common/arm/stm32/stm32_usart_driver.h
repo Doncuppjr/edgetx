@@ -76,5 +76,9 @@ uint32_t stm32_usart_get_baudrate(const stm32_usart_t* usart);
 void stm32_usart_set_baudrate(const stm32_usart_t* usart, uint32_t baudrate);
 void stm32_usart_set_hw_option(const stm32_usart_t* usart, uint32_t option);
 void stm32_usart_isr(const stm32_usart_t* usart, etx_serial_callbacks_t* cb);
+#if defined(STM32H7) || defined(STM32H7RS)
+// Return and acknowledge the RX DMA error flags without reading RDR.
+uint32_t stm32_usart_take_dma_rx_errors(const stm32_usart_t* usart);
+#endif
 void stm32_usart_tx_dma_isr(const stm32_usart_t* usart);
 

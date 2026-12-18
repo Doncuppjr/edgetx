@@ -548,6 +548,18 @@ static void stm32_enable_rx(void* ctx)
   stm32_usart_enable_rx(st->sp->usart);
 }
 
+static uint32_t _rx_dma_widx(stm32_serial_state* st)
+{
+  const auto sp = st->sp;
+  const auto usart = sp->usart;
+  const auto widx = sp->rx_buffer.length -
+                    _dma_get_data_length(usart->rxDMA, usart->rxDMA_Stream);
+#if defined(STM32H7) || defined(STM32H7RS)
+  if (stm32_usart_take_dma_rx_errors(usart)) ++st->rxErrors;
+#endif
+  return widx;
+}
+
 static int stm32_serial_get_byte(void* ctx, uint8_t* data)
 {
   auto st = (stm32_serial_state*)ctx;
@@ -564,9 +576,7 @@ static int stm32_serial_get_byte(void* ctx, uint8_t* data)
   uint32_t widx;
   auto usart = sp->usart;
   if (LL_USART_IsEnabledDMAReq_RX(usart->USARTx)) {
-    auto dma = usart->rxDMA;
-    auto stream = usart->rxDMA_Stream;
-    widx = buf_len - _dma_get_data_length(dma, stream);
+    widx = _rx_dma_widx(st);
   } else {
     widx = buf_st.widx;
   }
@@ -596,9 +606,7 @@ static int stm32_serial_get_last_byte(void* ctx, uint32_t idx, uint8_t* data)
   uint32_t widx;
   auto usart = sp->usart;
   if (LL_USART_IsEnabledDMAReq_RX(usart->USARTx)) {
-    auto dma = usart->rxDMA;
-    auto stream = usart->rxDMA_Stream;
-    widx = buf_len - _dma_get_data_length(dma, stream);
+    widx = _rx_dma_widx(st);
   } else {
     widx = buf_st.widx;
   }
@@ -627,9 +635,7 @@ static int stm32_serial_get_buffered_bytes(void* ctx)
   const auto& buf_st = st->rx_buf;
 
   if (LL_USART_IsEnabledDMAReq_RX(usart->USARTx)) {
-    auto dma = usart->rxDMA;
-    auto stream = usart->rxDMA_Stream;
-    widx = buf_len - _dma_get_data_length(dma, stream);
+    widx = _rx_dma_widx(st);
   } else {
     widx = buf_st.widx;
   }
@@ -660,9 +666,7 @@ static int stm32_serial_copy_rx_buffer(void* ctx, uint8_t* buf, uint32_t len)
   auto& buf_st = st->rx_buf;
 
   if (LL_USART_IsEnabledDMAReq_RX(usart->USARTx)) {
-    auto dma = usart->rxDMA;
-    auto stream = usart->rxDMA_Stream;
-    widx = buf_len - _dma_get_data_length(dma, stream);
+    widx = _rx_dma_widx(st);
   } else {
     widx = buf_st.widx;
   }

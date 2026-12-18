@@ -745,6 +745,20 @@ void stm32_usart_set_hw_option(const stm32_usart_t* usart, uint32_t option)
   (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)
 #endif
 
+#if defined(STM32H7) || defined(STM32H7RS)
+uint32_t stm32_usart_take_dma_rx_errors(const stm32_usart_t* usart)
+{
+  static_assert(USART_ISR_ORE == USART_ICR_ORECF &&
+                USART_ISR_NE == USART_ICR_NECF &&
+                USART_ISR_FE == USART_ICR_FECF &&
+                USART_ISR_PE == USART_ICR_PECF);
+  const auto errors = LL_USART_ReadReg(usart->USARTx, ISR) & USART_FLAG_ERRORS;
+  // Acknowledge the sampled flags without reading RDR, which RX DMA owns.
+  if (errors) WRITE_REG(usart->USARTx->ICR, errors);
+  return errors;
+}
+#endif
+
 void stm32_usart_isr(const stm32_usart_t* usart, etx_serial_callbacks_t* cb)
 {
   uint32_t status = LL_USART_ReadReg(usart->USARTx, USART_STATUS_REG);
