@@ -490,11 +490,11 @@ bool setMixField(MixData& line, unsigned index, MixField field, uint16_t value)
       else if (field == SlowUp) line.speedUp = value;
       else line.speedDown = value;
       return true;
+    default: return false;
   }
-  return false;
 }
 
-bool mixLineExists(const MixData& line)
+bool mixLineExists(MixData& line)
 {
   return !is_memclear(&line, sizeof(line));
 }
@@ -1100,7 +1100,7 @@ void fillMixSpec(Row& row, uint8_t index, bool detailed)
   for (unsigned opt = 0; opt < 4; ++opt) row.add(opt <= maxMixCurveType() ? STR_VCURVETYPE[opt] : "");
   row.number(3);
   row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
-  for (const auto& field : {line.weight, line.offset, line.curve.value}) {
+  for (const auto field : {uint16_t(line.weight), uint16_t(line.offset), uint16_t(line.curve.value)}) {
     const auto value = sourceNumber(field);
     row.number(value.isSource ? choiceId(value.value) : 0);
   }
@@ -1253,7 +1253,7 @@ void prepareChannelPreview(tmr10ms_t now)
   unsigned channel = previewSlot;
   if (previewPage == Mixes) {
     if (channel >= MAX_MIXERS) return;
-    const auto& line = *mixAddress(channel);
+    auto& line = *mixAddress(channel);
     if (!mixLineExists(line)) return;
     channel = line.destCh;
   }
@@ -1479,8 +1479,8 @@ void bluetoothPrepareRioBrowse()
     while (!curveChoices && browse.next < end && !(sensorChoices ? sensorChoiceAvailable(sensorKind, browse.next) :
                                            choices ? (linkedSource ? editorSourceAvailable(browse.next, MIXSRC_FIRST) :
                                                       inputChoices ? inputChoiceAvailable(browse.next, switches) :
-                                                      !switches && browse.next == 0 ? true :
-                                                      mixChoiceAvailable(browse.next, switches)) :
+                                                      ((!switches && browse.next == 0) ||
+                                                       mixChoiceAvailable(browse.next, switches))) :
                                            rowAvailable(browse.page, browse.next))) ++browse.next;
     if (browse.count < RowsPerRead && browse.next < end) {
       if (sensorChoices) fillSensorChoice(browse.row, sensorKind, browse.next++);
