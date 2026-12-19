@@ -61,7 +61,7 @@ TimerWindow::TimerWindow(uint8_t timer) :
   // Timer start value
   setupLine(STR_START,
     [=](Window* parent, coord_t x, coord_t y) {
-      auto timerValue = new TimeEdit(parent, {x, y, 0, 0}, 0, TIMER_MAX,
+      auto timerValue = new TimeEdit(parent, {x, y, 0, 0}, 0, TIMER_START_MAX,
                                 GET_DEFAULT(p_timer->start), [=](int newValue) {
                                   p_timer->start = newValue;
                                   timerSet(timer, newValue);

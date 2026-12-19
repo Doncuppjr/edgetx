@@ -29,6 +29,9 @@
 #define TMR_STOPPED  3
 
 typedef int32_t tmrval_t;
+// TimerData::start stores an unsigned 22-bit preset.
+constexpr int TIMER_START_MAX = (1 << 22) - 1;
+tmrval_t timerDisplayValue(unsigned idx);
 typedef uint32_t tmrstart_t;
 typedef int16_t tmrmode_t;
 #define TIMER_MAX     (0xffffff/2)

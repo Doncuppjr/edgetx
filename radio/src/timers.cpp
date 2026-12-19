@@ -49,6 +49,13 @@ void timerSet(int idx, int val)
   timerState.val_10ms = 0 ;
 }
 
+tmrval_t timerDisplayValue(unsigned idx)
+{
+  const auto& timer = g_model.timers[idx];
+  const auto remaining = timersStates[idx].val;
+  return timer.start && timer.showElapsed ? tmrval_t(timer.start) - remaining : remaining;
+}
+
 void restoreTimers()
 {
   for (uint8_t i=0; i<TIMERS; i++) {

@@ -29,7 +29,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -56,8 +56,18 @@ enum GVarField : uint8_t {
   GVarReference = 8, GVarLocalValue = 24, GVarName = 40
 };
 static_assert(MAX_GVARS <= 16 && MAX_FLIGHT_MODES <= 16);
-constexpr uint16_t FlightInverted = 0x0400;
+constexpr uint16_t BrowseSwitchInverted = 0x0400;
 constexpr uint16_t FlightTrimQuery = 0xc000;
+// Curve selectors do not use the flight route bit. Global Variable
+// selectors use only the low byte of the cursor and the detail bit.
+constexpr uint16_t TimerBrowseRoute = GVarBrowseRoute | 0x0200;
+constexpr uint8_t TimerEditMarker = 0x50;
+constexpr unsigned TimerNameParts = (LEN_TIMER_NAME + 1) / 2;
+enum TimerField : uint8_t {
+  TimerMode = 1, TimerSwitch, TimerStart, TimerDirection, TimerMinuteBeep,
+  TimerCountdown, TimerCountdownStart, TimerPersistence, TimerName
+};
+static_assert(TIMERS <= 3 && SWSRC_LAST < 0x0200 && TimerName + TimerNameParts <= 16);
 constexpr uint8_t FlightEditMarker = 0x60;
 constexpr uint32_t FlightRevisionMask = 0x3ffffu;
 constexpr int FlightSwitch = 1, FlightFadeIn = 2, FlightFadeOut = 3;
@@ -207,7 +217,7 @@ struct Browse {
   uint16_t sensorQuery = 0;
   uint16_t logicalQuery = 0;
   uint16_t specialQuery = 0;
-  uint16_t flightQuery = 0;
+  uint16_t switchQuery = 0;
   uint16_t first = 0;
 };
 
@@ -1483,7 +1493,7 @@ uint8_t applySpecialEdit(const uint8_t (&request)[7])
   return Applied;
 }
 
-bool flightSwitchAvailable(int value)
+bool browseSwitchAvailable(int value)
 {
   return value >= SWSRC_FIRST_IN_MIXES && value <= SWSRC_LAST_IN_MIXES &&
          isSwitchAvailableInMixes(value);
@@ -1508,7 +1518,7 @@ uint8_t applyFlightEdit(const uint8_t (&request)[7])
                                       part, uint16_t(value), revision, FlightNameParts);
     if (result != Applied) return result;
   } else if (field == FlightSwitch) {
-    if (!slot || !flightSwitchAvailable(value)) return Invalid;
+    if (!slot || !browseSwitchAvailable(value)) return Invalid;
     updated.swtch = value;
   } else if (field == FlightFadeIn || field == FlightFadeOut) {
     if (value < 0 || value > DELAY_MAX) return Invalid;
@@ -1601,12 +1611,85 @@ uint8_t applyGVarEdit(const uint8_t (&request)[7])
 }
 #endif
 
+uint16_t timerRevision(unsigned slot)
+{
+  auto config = g_model.timers[slot];
+  config.value = 0;  // The persisted runtime value is separate from the configuration.
+  return rowRevision(config, slot);
+}
+
+uint8_t applyTimerEdit(const uint8_t (&request)[7])
+{
+  const unsigned slot = request[1] & 3;
+  const unsigned field = request[2] & 0xf;
+  const uint16_t revision = request[4] | uint16_t(request[5]) << 8;
+  const uint16_t payload = request[3] | uint16_t(request[6]) << 8;
+  const unsigned upper = (request[2] >> 4) | ((request[1] & 12) << 2);
+  MixerExclusion lock;
+  if (modelMayBeLive()) return Live;
+  if (slot >= TIMERS || (field != TimerStart && upper)) return Invalid;
+  if (timerRevision(slot) != revision) return Stale;
+  auto& timer = g_model.timers[slot];
+  auto updated = timer;
+  if (field >= TimerName && field < TimerName + TimerNameParts) {
+    const unsigned part = field - TimerName;
+    const auto result = applyLineName(updated.name, LEN_TIMER_NAME, slot, 0xd0 | part,
+                                      part, payload, revision, TimerNameParts);
+    if (result != Applied || part + 1 < TimerNameParts) return result;
+  } else {
+    switch (field) {
+      case TimerMode:
+        if (payload > TMRMODE_MAX) return Invalid;
+        updated.mode = payload;
+        break;
+      case TimerSwitch:
+        if (!browseSwitchAvailable(int16_t(payload))) return Invalid;
+        updated.swtch = int16_t(payload);
+        break;
+      case TimerStart:
+        updated.start = (upper << 16) | payload;
+        break;
+      case TimerDirection:
+        if (!timer.start || payload > 1) return Invalid;
+        updated.showElapsed = payload;
+        break;
+      case TimerMinuteBeep:
+        if (payload > 1) return Invalid;
+        updated.minuteBeep = payload;
+        break;
+      case TimerCountdown:
+        if (payload >= COUNTDOWN_COUNT) return Invalid;
+        updated.extraHaptic = payload > COUNTDOWN_NON_HAPTIC_LAST + 1;
+        updated.countdownBeep = updated.extraHaptic ? payload - COUNTDOWN_NON_HAPTIC_LAST - 1 : payload;
+        break;
+      case TimerCountdownStart:
+        if (payload > 3) return Invalid;
+        updated.countdownStart = int(payload) - 2;
+        break;
+      case TimerPersistence:
+        if (payload > 2) return Invalid;
+        updated.persistent = payload;
+        break;
+      default:
+        return Invalid;
+    }
+  }
+  if (!memcmp(&timer, &updated, sizeof(timer))) return Applied;
+  const bool presetChanged = updated.start != timer.start;
+  timer = updated;
+  if (presetChanged) timerSet(slot, timer.start);
+  storageDirty(EE_MODEL);
+  return Applied;
+}
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
 #if defined(GVARS)
   if (request[0] == 0xff && (request[1] & 0xf0) == GVarEditMarker)
     return applyGVarEdit(request);
 #endif
+  if (request[0] == 0xff && (request[1] & 0xf0) == TimerEditMarker)
+    return applyTimerEdit(request);
   if (request[0] == 0xff && (request[1] & 0xf0) == FlightEditMarker)
     return applyFlightEdit(request);
   if (request[0] == 0xff && (request[1] & 0xf0) == SpecialEdit)
@@ -1732,6 +1815,7 @@ unsigned pageSize(uint8_t page)
     case LogicalSwitches: return modelLSEnabled() ? MAX_LOGICAL_SWITCHES : 0;
     case SpecialFunctions: return modelSFEnabled() ? MAX_SPECIAL_FUNCTIONS : 0;
     case FlightModePage: return modelFMEnabled() ? MAX_FLIGHT_MODES : 0;
+    case TimerPage: return TIMERS;
 #if defined(GVARS)
     case GlobalVariables: return modelGVEnabled() ? MAX_GVARS : 0;
 #endif
@@ -2101,6 +2185,19 @@ void fillLogicalChoice(Row& row, LogicalChoices kind, unsigned index)
 void prepareRuleLive(tmr10ms_t now)
 {
   if (!ruleLivePage || activeModelId() != ruleLiveModel || tmr10ms_t(now - ruleLiveSent) < 20) return;
+  if (ruleLivePage == TimerPage) {
+    uint8_t packet[20] = {1, 19};
+    for (unsigned i = 0; i < 4; ++i) packet[2 + i] = ruleLiveModel >> (8 * i);
+    if (!mixerTaskTryLock()) return;
+    for (unsigned timer = 0; timer < TIMERS; ++timer) {
+      const uint32_t value = timerDisplayValue(timer);
+      for (unsigned b = 0; b < 4; ++b) packet[6 + timer * 4 + b] = value >> (8 * b);
+    }
+    mixerTaskUnlock();
+    packet[18] = TIMERS;
+    if (bluetoothQueueRioLive(packet)) ruleLiveSent = now;
+    return;
+  }
   const bool special = ruleLivePage == SpecialFunctions;
   if (special ? !modelSFEnabled() : !modelLSEnabled()) return;
   uint8_t packet[20] = {1, uint8_t(special ? 18 : 17)};
@@ -2340,6 +2437,28 @@ void fillGVarSpec(Row& row, unsigned slot)
 }
 #endif
 
+void fillTimerSpec(Row& row, unsigned slot)
+{
+  const auto timer = g_model.timers[slot];
+  row.number(slot);
+  row.number(timerRevision(slot));
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.add(timer.name, LEN_TIMER_NAME);
+  row.number(LEN_TIMER_NAME);
+  row.number(timer.mode);
+  row.signedNumber(timer.swtch);
+  row.add(timer.swtch ? getSwitchPositionName(timer.swtch) : "");
+  row.number(timer.start);
+  row.number(TIMER_START_MAX);
+  row.number(timer.showElapsed);
+  row.number(timer.minuteBeep);
+  row.number(timer.countdownBeep + (timer.extraHaptic ? COUNTDOWN_NON_HAPTIC_LAST + 1 : 0));
+  row.number(COUNTDOWN_COUNT);
+  row.number(timer.countdownStart + 2);
+  row.number(timer.persistent);
+  for (unsigned mode = 0; mode < TMRMODE_COUNT; ++mode) row.add(STR_TIMER_MODES[mode]);
+}
+
 void fillRow(Row& row, uint8_t page, uint16_t index)
 {
   char text[64];
@@ -2357,6 +2476,14 @@ void fillRow(Row& row, uint8_t page, uint16_t index)
       break;
     }
 #endif
+    case TimerPage: {
+      const auto& timer = g_model.timers[index];
+      row.number(index);
+      row.add(timer.name, LEN_TIMER_NAME);
+      row.add(STR_TIMER_MODES[timer.mode <= TMRMODE_MAX ? timer.mode : unsigned(TMRMODE_OFF)]);
+      row.add(timer.swtch ? getSwitchPositionName(timer.swtch) : "");
+      break;
+    }
     case FlightModePage: {
       const auto& mode = *flightModeAddress(index);
       row.number(index);
@@ -2497,6 +2624,9 @@ void bluetoothPrepareRioBrowse()
     if (browse.page == Telemetry && (browse.next & SpecialBrowseRoute) == SpecialBrowseRoute) {
       browse.page = SpecialFunctions;
       browse.next &= ~SpecialBrowseRoute;
+    } else if (browse.page == Telemetry && (browse.next & TimerBrowseRoute) == TimerBrowseRoute) {
+      browse.page = TimerPage;
+      browse.next &= ~TimerBrowseRoute;
 #if defined(GVARS)
     } else if (browse.page == Telemetry && (browse.next & GVarBrowseRoute) == GVarBrowseRoute) {
       browse.page = GlobalVariables;
@@ -2512,7 +2642,8 @@ void bluetoothPrepareRioBrowse()
       browse.page = FlightModePage;
       browse.next &= ~FlightBrowseRoute;
     }
-    ruleLivePage = browse.page == LogicalSwitches || browse.page == SpecialFunctions ? browse.page : 0;
+    ruleLivePage = browse.page == LogicalSwitches || browse.page == SpecialFunctions ||
+                   browse.page == TimerPage ? browse.page : 0;
     if (ruleLivePage) ruleLiveModel = activeModelId();
     if (browse.page != SpecialFunctions) specialFocus = -1;
     browse.started = now;
@@ -2551,7 +2682,13 @@ void bluetoothPrepareRioBrowse()
       browse.next = pageSize(GlobalVariables);
     } else
 #endif
-    if (browse.page == FlightModePage && (browse.next & FlightTrimQuery) == FlightTrimQuery) {
+    if (browse.page == TimerPage && (browse.next & MixSpecOffset)) {
+      previewSlot = -1;
+      const unsigned slot = browse.next & ~MixSpecOffset;
+      if (slot < TIMERS) fillTimerSpec(browse.row, slot);
+      else browse.status = 1;
+      browse.next = pageSize(TimerPage);
+    } else if (browse.page == FlightModePage && (browse.next & FlightTrimQuery) == FlightTrimQuery) {
       previewSlot = -1;
       const unsigned slot = browse.next & 0xf, trim = (browse.next >> 4) & 7;
       if (slot < pageSize(FlightModePage) && trim < keysGetMaxTrims()) fillFlightTrimChoices(browse.row, slot, trim);
@@ -2563,9 +2700,9 @@ void bluetoothPrepareRioBrowse()
       if (slot < pageSize(FlightModePage)) fillFlightModeSpec(browse.row, slot);
       else browse.status = 1;
       browse.next = pageSize(FlightModePage);
-    } else if (browse.page == FlightModePage && (browse.next & MixChoiceOffset)) {
+    } else if ((browse.page == FlightModePage || browse.page == TimerPage) && (browse.next & MixChoiceOffset)) {
       previewSlot = -1;
-      browse.flightQuery = browse.next;
+      browse.switchQuery = browse.next;
       browse.next &= 0x03ff;
     } else if (browse.page == SpecialFunctions && (browse.next & SpecialFileQuery) == SpecialFileQuery) {
       previewSlot = -1;
@@ -2679,16 +2816,16 @@ void bluetoothPrepareRioBrowse()
   const bool specialChoices = browse.specialQuery != 0;
   const bool specialFileChoices = (browse.specialQuery & SpecialFileQuery) == SpecialFileQuery;
   const auto specialKind = SpecialChoices((browse.specialQuery >> 9) & 7);
-  const bool flightChoices = browse.flightQuery != 0;
-  const auto flightChoice = [&](unsigned index) { return (browse.flightQuery & FlightInverted) ? -int(index) : int(index); };
-  const unsigned end = flightChoices ? unsigned(SWSRC_LAST_IN_MIXES) + 1 :
+  const bool switchChoices = browse.switchQuery != 0;
+  const auto switchChoice = [&](unsigned index) { return (browse.switchQuery & BrowseSwitchInverted) ? -int(index) : int(index); };
+  const unsigned end = switchChoices ? unsigned(SWSRC_LAST_IN_MIXES) + 1 :
                        specialFileChoices ? specialFiles.count :
                        specialChoices ? specialChoiceEnd(specialKind) : logicalChoices ? logicalChoiceEnd(logicalKind) : sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)
                                         : (inputChoices || linkedSource) ? unsigned(INPUTSRC_LAST) : unsigned(MIXSRC_LAST)) + 1
                                         : pageSize(browse.page);
   if (!browse.row.length && !browse.status) {
-    while (!curveChoices && browse.next < end && !(flightChoices ? (!(browse.flightQuery & FlightInverted) || browse.next != 0) &&
-                                                            flightSwitchAvailable(flightChoice(browse.next)) :
+    while (!curveChoices && browse.next < end && !(switchChoices ? (!(browse.switchQuery & BrowseSwitchInverted) || browse.next != 0) &&
+                                                            browseSwitchAvailable(switchChoice(browse.next)) :
                                            specialFileChoices ? true :
                                            specialChoices ? specialChoiceAvailable(specialKind, browse.next) :
                                            logicalChoices ? logicalChoiceAvailable(logicalKind, browse.next) :
@@ -2699,8 +2836,8 @@ void bluetoothPrepareRioBrowse()
                                                        mixChoiceAvailable(browse.next, switches))) :
                                            rowAvailable(browse.page, browse.next))) ++browse.next;
     if (browse.count < RowsPerRead && browse.next < end) {
-      if (flightChoices) {
-        const auto value = flightChoice(browse.next++);
+      if (switchChoices) {
+        const auto value = switchChoice(browse.next++);
         browse.row.signedNumber(value);
         browse.row.add(value ? getSwitchPositionName(value) : "---");
       } else if (specialFileChoices) {
@@ -2721,7 +2858,7 @@ void bluetoothPrepareRioBrowse()
   }
   if (!browse.row.length || browse.status) {
     const uint16_t next = specialFileChoices ? SpecialFileQuery | specialFiles.next :
-                           browse.next | (flightChoices ? browse.flightQuery & ~0x03ff :
+                           browse.next | (switchChoices ? browse.switchQuery & ~0x03ff :
                                          specialChoices ? browse.specialQuery & ~SpecialChoiceIndex :
                                          logicalChoices ? browse.logicalQuery & ~LogicalChoiceIndex :
                                          sensorChoices ? browse.sensorQuery & 0xff00 :
