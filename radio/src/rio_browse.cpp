@@ -103,7 +103,7 @@ constexpr unsigned MetadataLabel = 0x20, MetadataImage = 0x21;
 constexpr uint8_t SetupEditMarker = 0x30;
 constexpr unsigned SetupThrottle = 0x100, SetupTrims = 0x200, SetupWarnings = 0x300;
 constexpr unsigned SetupSwitches = 0x320, SetupPots = 0x380;
-constexpr unsigned SetupTraceChoices = 0x400, SetupTrimChoices = 0x600, SetupFeatures = 0x700;
+constexpr unsigned SetupTraceChoices = 0x400, SetupTrimChoices = 0x600, SetupFeatures = 0x6e0;
 static_assert(MAX_SWITCHES <= SetupPots - SetupSwitches && MAX_POTS <= SetupTraceChoices - SetupPots);
 static_assert(MIXSRC_LAST_CH < SetupTrimChoices - SetupTraceChoices);
 static_assert(MIXSRC_LAST_TRIM < SetupFeatures - SetupTrimChoices);
