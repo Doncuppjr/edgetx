@@ -316,7 +316,14 @@ uint8_t applyInputName(ExpoData& line, uint8_t slot, InputField field, uint16_t 
   return Applied;
 }
 
-bool setEditorCurve(CurveRef& curve, unsigned field, uint16_t value)
+bool inputSourceAvailable(uint16_t id, unsigned first)
+{
+  if (id & ~(ChoiceIndexMask | InvertedChoice)) return false;
+  const int source = choiceValue(id);
+  return unsigned(abs(source)) >= first && abs(source) <= INPUTSRC_LAST && isSourceAvailable(source);
+}
+
+bool setEditorCurve(CurveRef& curve, unsigned field, uint16_t value, bool input = false)
 {
   const auto signedValue = int16_t(value);
   switch (field) {
@@ -337,7 +344,9 @@ bool setEditorCurve(CurveRef& curve, unsigned field, uint16_t value)
       curve.value = makeSourceNumVal(signedValue);
       return true;
     case CurveSource:
-      if (curve.type > CURVE_REF_EXPO || (value && !mixChoiceAvailable(value, false))) return false;
+      if (curve.type > CURVE_REF_EXPO) return false;
+      if (value && !(input ? inputSourceAvailable(value, MIXSRC_FIRST) : mixChoiceAvailable(value, false)))
+        return false;
       if (value) curve.value = makeSourceNumVal(choiceValue(value), true);
       else if (sourceNumber(curve.value).isSource) curve.value = 0;
       return true;
@@ -347,10 +356,8 @@ bool setEditorCurve(CurveRef& curve, unsigned field, uint16_t value)
 
 bool inputChoiceAvailable(uint16_t id, bool switches)
 {
-  if (switches) return id != InvertedChoice && mixChoiceAvailable(id, true);
-  if (id & ~(ChoiceIndexMask | InvertedChoice)) return false;
-  const int source = choiceValue(id);
-  return abs(source) >= INPUTSRC_FIRST && abs(source) <= INPUTSRC_LAST && isSourceAvailable(source);
+  return switches ? id != InvertedChoice && mixChoiceAvailable(id, true)
+                  : inputSourceAvailable(id, INPUTSRC_FIRST);
 }
 
 bool inputTrimAvailable(const ExpoData& line, int8_t trim)
@@ -387,7 +394,7 @@ bool setInputField(ExpoData& line, InputField field, uint16_t value)
       return true;
     case InputCurveType: return setEditorCurve(line.curve, CurveType, value);
     case InputCurveValue: return setEditorCurve(line.curve, CurveValue, value);
-    case InputCurveSource: return setEditorCurve(line.curve, CurveSource, value);
+    case InputCurveSource: return setEditorCurve(line.curve, CurveSource, value, true);
     case InputTelemetryScale:
       if (inputTelemetrySensor(line) < 0 || value > inputTelemetryScaleMax(line)) return false;
       line.scale = value;
@@ -1436,15 +1443,17 @@ void bluetoothPrepareRioBrowse()
   const bool choices = browse.mixQuery & MixChoiceOffset;
   const bool switches = browse.mixQuery & SwitchChoices;
   const bool sensorChoices = browse.sensorQuery != 0;
-  const bool inputRoutingChoices = browse.page == Inputs && !(browse.mixQuery & InputCurveSourceChoices);
+  const bool inputChoices = browse.page == Inputs;
+  const bool inputCurveSources = inputChoices && (browse.mixQuery & InputCurveSourceChoices);
   const auto sensorKind = SensorChoices((browse.sensorQuery >> 8) & 7);
   const unsigned end = sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)
-                                        : inputRoutingChoices ? unsigned(INPUTSRC_LAST) : unsigned(MIXSRC_LAST)) + 1
+                                        : inputChoices ? unsigned(INPUTSRC_LAST) : unsigned(MIXSRC_LAST)) + 1
                                         : pageSize(browse.page);
   if (!browse.row.length && !browse.status) {
     while (!curveChoices && browse.next < end && !(sensorChoices ? sensorChoiceAvailable(sensorKind, browse.next) :
-                                           choices ? (inputRoutingChoices ? inputChoiceAvailable(browse.next, switches)
-                                                                            : mixChoiceAvailable(browse.next, switches)) :
+                                           choices ? (inputCurveSources ? inputSourceAvailable(browse.next, MIXSRC_FIRST) :
+                                                      inputChoices ? inputChoiceAvailable(browse.next, switches)
+                                                                   : mixChoiceAvailable(browse.next, switches)) :
                                            rowAvailable(browse.page, browse.next))) ++browse.next;
     if (browse.count < RowsPerRead && browse.next < end) {
       if (sensorChoices) fillSensorChoice(browse.row, sensorKind, browse.next++);
