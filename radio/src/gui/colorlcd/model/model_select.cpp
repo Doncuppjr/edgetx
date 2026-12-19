@@ -32,6 +32,35 @@
 #include "view_channels.h"
 #include "view_main.h"
 
+bool selectModelCell(ModelCell* model)
+{
+  auto* previous = modelCellManager.getCurrentModel();
+  if (!model || !previous) return false;
+  if (previous == model) return true;
+
+  storageFlushCurrentModel();
+  storageCheck(true);
+  if (storageDirtyMsk & (EE_GENERAL | EE_MODEL)) return false;
+
+  auto* window = MainWindow::instance();
+  window->enableWidgetRefresh(false);
+  LayoutFactory::deleteCustomScreens();
+  LayoutFactory::deleteTopBarWidgets();
+
+  memcpy(g_eeGeneral.currModelFilename, model->modelFilename, LEN_MODEL_FILENAME);
+  const bool loaded = loadModel(g_eeGeneral.currModelFilename, true) == nullptr;
+  if (!loaded) {
+    memcpy(g_eeGeneral.currModelFilename, previous->modelFilename, LEN_MODEL_FILENAME);
+    loadModel(g_eeGeneral.currModelFilename, true);
+  }
+  modelCellManager.setCurrentModel(loaded ? model : previous);
+  LayoutFactory::loadCustomScreens();
+  window->enableWidgetRefresh(true);
+  storageDirty(EE_GENERAL);
+  storageCheck(true);
+  return loaded && !(storageDirtyMsk & EE_GENERAL);
+}
+
 inline tmr10ms_t getTicks() { return g_tmr10ms; }
 
 struct ModelButtonLayout {
@@ -360,36 +389,7 @@ class ModelsPageBody : public Window
       }
     }
 
-    // Skip reloading model if re-selecting the active model
-    if (model != modelCellManager.getCurrentModel()) {
-      // store changes (if any) and load selected model
-      storageFlushCurrentModel();
-      storageCheck(true);
-      memcpy(g_eeGeneral.currModelFilename, model->modelFilename,
-             LEN_MODEL_FILENAME);
-
-      // Pause widget refresh
-      MainWindow::instance()->enableWidgetRefresh(false);
-
-      // Delete old main view layout and top bar widgets: loadModel() can
-      // re-enter the UI refresh loop (throttle / switch warnings spin
-      // MainWindow::run()) while g_model is being reset, and a surviving
-      // widget would then read torn-down persistent data.
-      LayoutFactory::deleteCustomScreens();
-      LayoutFactory::deleteTopBarWidgets();
-
-      loadModel(g_eeGeneral.currModelFilename, true);
-      modelCellManager.setCurrentModel(model);
-
-      // Load new main view layout
-      LayoutFactory::loadCustomScreens();
-
-      // Enable widget refresh
-      MainWindow::instance()->enableWidgetRefresh(true);
-
-      storageDirty(EE_GENERAL);
-      storageCheck(true);
-    }
+    if (!selectModelCell(model)) return;
 
     Messaging::send(Messaging::ON_CLOSE);
   }

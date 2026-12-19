@@ -27,6 +27,8 @@
 #include "page.h"
 #include "etx_lv_theme.h"
 
+bool selectModelCell(ModelCell* model);
+
 class ModelsPageBody;
 class ModelLayoutButton;
 
