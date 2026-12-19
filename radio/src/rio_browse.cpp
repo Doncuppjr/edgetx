@@ -226,8 +226,122 @@ bool mixChoiceAvailable(uint16_t id, bool switches)
 }
 
 constexpr uint8_t InputFieldFlag = 0x80;
+constexpr uint16_t InputDetailsV2 = 0x0100;
+constexpr uint16_t InputTelemetryChoices = 0x1000;
+constexpr uint16_t InputCurveSourceChoices = 0x0800;
 static_assert(MAX_EXPOS <= MixSlotMask + 1);
-enum InputField : uint8_t { InputSource = 1, InputSwitch, InputSide, InputTrim, InputFlightModes };
+enum InputField : uint8_t {
+  InputSource = 1, InputSwitch, InputSide, InputTrim, InputFlightModes,
+  InputCurveType, InputCurveValue, InputCurveSource, InputTelemetryScale,
+  InputNameBegin, InputNameMiddle, InputNameEnd, LineNameBegin, LineNameMiddle, LineNameEnd
+};
+
+static_assert(LEN_INPUT_NAME <= 6 && LEN_EXPOMIX_NAME <= 6);
+
+uint32_t inputNameRevision(const ExpoData& line, uint8_t index)
+{
+  uint32_t revision = rowRevision(line, index);
+  for (const char ch : g_model.inputNames[line.chn])
+    revision = (revision ^ uint8_t(ch)) * 16777619u;
+  return revision & 0xffffffu;
+}
+
+int inputTelemetrySensor(const ExpoData& line)
+{
+  const int source = abs(line.srcRaw);
+  return source >= MIXSRC_FIRST_TELEM && source <= MIXSRC_LAST_TELEM
+      ? (source - MIXSRC_FIRST_TELEM) / 3 : -1;
+}
+
+int inputTelemetryScaleMax(const ExpoData& line)
+{
+  return maxTelemValue(abs(line.srcRaw) - MIXSRC_FIRST_TELEM + 1);
+}
+
+bool inputNameField(InputField field)
+{
+  return field >= InputNameBegin && field <= LineNameEnd;
+}
+
+bool inputNameStage(InputField field)
+{
+  return inputNameField(field) && field != InputNameEnd && field != LineNameEnd;
+}
+
+uint8_t applyInputName(ExpoData& line, uint8_t slot, InputField field, uint16_t value, uint32_t revision)
+{
+  static struct {
+    char text[6];
+    uint32_t revision;
+    tmr10ms_t started;
+    uint8_t slot;
+    InputField next;
+  } draft{};
+  const bool group = field <= InputNameEnd;
+  const auto begin = group ? InputNameBegin : LineNameBegin;
+  const auto part = unsigned(field - begin);
+  const auto now = get_tmr10ms();
+  if (part == 0) {
+    memset(draft.text, 0, sizeof(draft.text));
+    draft.revision = revision;
+    draft.started = now;
+    draft.slot = slot;
+  } else if (field != draft.next || slot != draft.slot || revision != draft.revision ||
+             tmr10ms_t(now - draft.started) > 500) {
+    return Stale;
+  }
+  draft.text[part * 2] = value & 0xff;
+  draft.text[part * 2 + 1] = value >> 8;
+  if (part < 2) {
+    draft.next = InputField(field + 1);
+    return Applied;
+  }
+  draft.next = InputField(0);
+  char* name = group ? g_model.inputNames[line.chn] : line.name;
+  const auto limit = group ? LEN_INPUT_NAME : LEN_EXPOMIX_NAME;
+  bool ended = false;
+  for (unsigned i = 0; i < sizeof(draft.text); ++i) {
+    const auto ch = uint8_t(draft.text[i]);
+    if (!ch) ended = true;
+    else if (ended || i >= limit || ch < ' ' || ch > '~') return Invalid;
+  }
+  for (int i = limit - 1; i >= 0 && (draft.text[i] == ' ' || !draft.text[i]); --i)
+    draft.text[i] = 0;
+  if (memcmp(name, draft.text, limit)) {
+    memcpy(name, draft.text, limit);
+    storageDirty(EE_MODEL);
+  }
+  return Applied;
+}
+
+bool setEditorCurve(CurveRef& curve, unsigned field, uint16_t value)
+{
+  const auto signedValue = int16_t(value);
+  switch (field) {
+    case CurveType:
+      if (value > maxMixCurveType()) return false;
+      if (curve.type != value) {
+        curve.type = value;
+        curve.value = 0;
+      }
+      return true;
+    case CurveValue:
+      if (sourceNumber(curve.value).isSource) return false;
+      if (curve.type == CURVE_REF_CUSTOM) {
+        if (!modelCurvesEnabled() || signedValue < -MAX_CURVES || signedValue > MAX_CURVES) return false;
+      } else if (curve.type == CURVE_REF_FUNC) {
+        if (value >= CURVE_BASE) return false;
+      } else if (signedValue < -100 || signedValue > 100) return false;
+      curve.value = makeSourceNumVal(signedValue);
+      return true;
+    case CurveSource:
+      if (curve.type > CURVE_REF_EXPO || (value && !mixChoiceAvailable(value, false))) return false;
+      if (value) curve.value = makeSourceNumVal(choiceValue(value), true);
+      else if (sourceNumber(curve.value).isSource) curve.value = 0;
+      return true;
+  }
+  return false;
+}
 
 bool inputChoiceAvailable(uint16_t id, bool switches)
 {
@@ -268,8 +382,15 @@ bool setInputField(ExpoData& line, InputField field, uint16_t value)
       if (!mixFlightModeMask() || (value & ~mixFlightModeMask())) return false;
       line.flightModes = (line.flightModes & ~mixFlightModeMask()) | value;
       return true;
+    case InputCurveType: return setEditorCurve(line.curve, CurveType, value);
+    case InputCurveValue: return setEditorCurve(line.curve, CurveValue, value);
+    case InputCurveSource: return setEditorCurve(line.curve, CurveSource, value);
+    case InputTelemetryScale:
+      if (inputTelemetrySensor(line) < 0 || value > inputTelemetryScaleMax(line)) return false;
+      line.scale = value;
+      return true;
+    default: return false;
   }
-  return false;
 }
 
 uint8_t applyInputFieldEdit(const uint8_t (&request)[7])
@@ -282,8 +403,14 @@ uint8_t applyInputFieldEdit(const uint8_t (&request)[7])
     MixerExclusion lock;
     if (modelMayBeLive()) return Live;
     auto& line = *expoAddress(index);
-    if (!EXPO_VALID(&line) || (rowRevision(line, index) & 0xffffff) != revision) return Stale;
-    if (!setInputField(line, InputField(request[1] & ~InputFieldFlag), value)) return Invalid;
+    const auto field = InputField(request[1] & ~InputFieldFlag);
+    if (!EXPO_VALID(&line)) return Stale;
+    if (inputNameField(field)) {
+      if (inputNameRevision(line, index) != revision) return Stale;
+      return applyInputName(line, index, field, value, revision);
+    }
+    if ((rowRevision(line, index) & 0xffffff) != revision) return Stale;
+    if (!setInputField(line, field, value)) return Invalid;
     if ((rowRevision(line, index) & 0xffffff) == revision) return Applied;
   }
   storageDirty(EE_MODEL);
@@ -292,7 +419,6 @@ uint8_t applyInputFieldEdit(const uint8_t (&request)[7])
 
 bool setMixField(MixData& line, unsigned index, MixField field, uint16_t value)
 {
-  const auto signedValue = int16_t(value);
   switch (field) {
     case Source:
       if (!mixChoiceAvailable(value, false)) return false;
@@ -303,11 +429,8 @@ bool setMixField(MixData& line, unsigned index, MixField field, uint16_t value)
       line.swtch = choiceValue(value);
       return true;
     case WeightSource:
-    case OffsetSource:
-    case CurveSource: {
-      if (field == CurveSource && line.curve.type > CURVE_REF_EXPO) return false;
-      uint16_t target = field == WeightSource ? line.weight :
-                        field == OffsetSource ? line.offset : line.curve.value;
+    case OffsetSource: {
+      uint16_t target = field == WeightSource ? line.weight : line.offset;
       if (!value) {
         if (sourceNumber(target).isSource) target = 0;
       } else {
@@ -315,26 +438,13 @@ bool setMixField(MixData& line, unsigned index, MixField field, uint16_t value)
         target = makeSourceNumVal(choiceValue(value), true);
       }
       if (field == WeightSource) line.weight = target;
-      else if (field == OffsetSource) line.offset = target;
-      else line.curve.value = target;
+      else line.offset = target;
       return true;
     }
     case CurveType:
-      if (value > maxMixCurveType()) return false;
-      if (line.curve.type != value) {
-        line.curve.type = value;
-        line.curve.value = 0;
-      }
-      return true;
     case CurveValue:
-      if (sourceNumber(line.curve.value).isSource) return false;
-      if (line.curve.type == CURVE_REF_CUSTOM) {
-        if (!modelCurvesEnabled() || signedValue < -MAX_CURVES || signedValue > MAX_CURVES) return false;
-      } else if (line.curve.type == CURVE_REF_FUNC) {
-        if (value >= CURVE_BASE) return false;
-      } else if (signedValue < -100 || signedValue > 100) return false;
-      line.curve.value = makeSourceNumVal(signedValue);
-      return true;
+    case CurveSource:
+      return setEditorCurve(line.curve, field, value);
     case Multiplex:
       if (!mixHasMultiplex(index, line) || value > 2) return false;
       line.mltpx = value;
@@ -822,6 +932,8 @@ uint8_t applyAndSaveEdit(const uint8_t (&request)[7])
   if (!sdMounted() || usbPluggedInStorageMode()) return StorageUnavailable;
   const auto result = applyEdit(request);
   if (result != Applied || !(storageDirtyMsk & EE_MODEL)) return result;
+  if ((request[0] & 0xc0) == MixFieldEdit && (request[1] & InputFieldFlag) &&
+      inputNameStage(InputField(request[1] & ~InputFieldFlag))) return result;
 
   // Deferred model writes pause while USB Serial is attached.
   storageCheck(true);
@@ -875,7 +987,7 @@ bool rowAvailable(uint8_t page, uint16_t index)
   }
 }
 
-void fillInputSpec(Row& row, uint8_t index)
+void fillInputSpec(Row& row, uint8_t index, bool detailed)
 {
   const auto& line = *expoAddress(index);
   row.number(rowRevision(line, index) & 0xffffffu);
@@ -887,6 +999,27 @@ void fillInputSpec(Row& row, uint8_t index)
   row.number(mixFlightModeMask());
   row.number(line.flightModes & mixFlightModeMask());
   for (unsigned side = 1; side <= 3; ++side) row.add(STR_VCURVEFUNC[3 - side]);
+  if (detailed) {
+    row.add(g_model.inputNames[line.chn], LEN_INPUT_NAME);
+    row.add(line.name, LEN_EXPOMIX_NAME);
+    row.number(LEN_INPUT_NAME);
+    row.number(LEN_EXPOMIX_NAME);
+    row.number(inputNameRevision(line, index));
+    row.number(line.curve.type);
+    row.number(maxMixCurveType());
+    const auto value = sourceNumber(line.curve.value);
+    row.signedNumber(value.value);
+    row.number(value.isSource);
+    char text[48];
+    row.add(getCurveRefString(text, sizeof(text), line.curve));
+    for (unsigned type = 0; type < 4; ++type)
+      row.add(type <= maxMixCurveType() ? STR_VCURVETYPE[type] : "");
+    const int sensor = inputTelemetrySensor(line);
+    row.signedNumber(sensor >= 0 ? inputTelemetryScaleMax(line) : -1);
+    row.number(line.scale);
+    row.number(sensor >= 0 ? g_model.telemetrySensors[sensor].prec : 0);
+    row.number(CURVE_REF_EXPO);
+  }
   for (int trim = -int(keysGetMaxTrims()); trim <= TRIM_OFF; ++trim) {
     if (!inputTrimAvailable(line, trim)) continue;
     row.signedNumber(trim);
@@ -1256,7 +1389,7 @@ void bluetoothPrepareRioBrowse()
         const unsigned slot = browse.mixQuery & MixSlotMask;
         if (browse.page == Inputs) {
           previewSlot = -1;
-          if (slot < pageSize(Inputs) && rowAvailable(Inputs, slot)) fillInputSpec(browse.row, slot);
+          if (slot < pageSize(Inputs) && rowAvailable(Inputs, slot)) fillInputSpec(browse.row, slot, browse.mixQuery & InputDetailsV2);
           else browse.status = 1;
         } else if (slot < pageSize(Mixes) && rowAvailable(Mixes, slot)) {
           previewSlot = slot;
@@ -1269,6 +1402,11 @@ void bluetoothPrepareRioBrowse()
         browse.next = pageSize(browse.page);
       } else {
         browse.next &= ChoiceIndexMask;
+        if (browse.page == Inputs) {
+          browse.next &= ~(InputTelemetryChoices | InputCurveSourceChoices);
+          if (browse.mixQuery & InputTelemetryChoices)
+            browse.next = std::max<unsigned>(browse.next, MIXSRC_FIRST_TELEM);
+        }
       }
     } else {
       previewSlot = -1;
@@ -1295,11 +1433,12 @@ void bluetoothPrepareRioBrowse()
   const bool choices = browse.mixQuery & MixChoiceOffset;
   const bool switches = browse.mixQuery & SwitchChoices;
   const bool sensorChoices = browse.sensorQuery != 0;
+  const bool inputRoutingChoices = browse.page == Inputs && !(browse.mixQuery & InputCurveSourceChoices);
   const auto sensorKind = SensorChoices((browse.sensorQuery >> 8) & 7);
   const unsigned end = sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES) : unsigned(MIXSRC_LAST)) + 1 : pageSize(browse.page);
   if (!browse.row.length && !browse.status) {
     while (!curveChoices && browse.next < end && !(sensorChoices ? sensorChoiceAvailable(sensorKind, browse.next) :
-                                           choices ? (browse.page == Inputs ? inputChoiceAvailable(browse.next, switches)
+                                           choices ? (inputRoutingChoices ? inputChoiceAvailable(browse.next, switches)
                                                                             : mixChoiceAvailable(browse.next, switches)) :
                                            rowAvailable(browse.page, browse.next))) ++browse.next;
     if (browse.count < RowsPerRead && browse.next < end) {
@@ -1316,7 +1455,8 @@ void bluetoothPrepareRioBrowse()
   }
   if (!browse.row.length || browse.status) {
     const uint16_t next = browse.next | (sensorChoices ? browse.sensorQuery & 0xff00 :
-                                         choices ? browse.mixQuery & ~ChoiceIndexMask : 0);
+                                         choices ? browse.mixQuery & (~ChoiceIndexMask |
+                                             (browse.page == Inputs ? InputTelemetryChoices | InputCurveSourceChoices : 0)) : 0);
     const uint8_t packet[20] = {1, 9, browse.token, browse.page, browse.count,
                                 uint8_t(!browse.status && browse.next < end),
                                 uint8_t(next), uint8_t(next >> 8), browse.status};
