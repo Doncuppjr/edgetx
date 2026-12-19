@@ -29,7 +29,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModes };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -1649,7 +1649,7 @@ unsigned pageSize(uint8_t page)
     case Curves: return modelCurvesEnabled() ? MAX_CURVES : 0;
     case LogicalSwitches: return modelLSEnabled() ? MAX_LOGICAL_SWITCHES : 0;
     case SpecialFunctions: return modelSFEnabled() ? MAX_SPECIAL_FUNCTIONS : 0;
-    case FlightModes: return modelFMEnabled() ? MAX_FLIGHT_MODES : 0;
+    case FlightModePage: return modelFMEnabled() ? MAX_FLIGHT_MODES : 0;
     default: return 0;
   }
 }
@@ -2189,6 +2189,8 @@ void fillFlightModeSpec(Row& row, unsigned slot)
   row.number(mode.fadeOut);
   row.number(DELAY_MAX);
   row.number(flightTrimLimit());
+  row.number(TRIM_MODE_NONE);
+  row.number(TRIM_MODE_3POS);
   for (unsigned i = 0; i < keysGetMaxTrims(); ++i) {
     const auto& trim = mode.trim[i];
     row.number(i);
@@ -2214,7 +2216,7 @@ void fillRow(Row& row, uint8_t page, uint16_t index)
 {
   char text[64];
   switch (page) {
-    case FlightModes: {
+    case FlightModePage: {
       const auto& mode = *flightModeAddress(index);
       row.number(index);
       row.add(mode.name, LEN_FLIGHT_MODE_NAME);
@@ -2361,7 +2363,7 @@ void bluetoothPrepareRioBrowse()
       browse.page = LogicalSwitches;
       browse.next &= ~LogicalBrowseRoute;
     } else if (browse.page == Telemetry && (browse.next & FlightBrowseRoute)) {
-      browse.page = FlightModes;
+      browse.page = FlightModePage;
       browse.next &= ~FlightBrowseRoute;
     }
     ruleLivePage = browse.page == LogicalSwitches || browse.page == SpecialFunctions ? browse.page : 0;
@@ -2394,19 +2396,19 @@ void bluetoothPrepareRioBrowse()
       sensorFocus = -1;
       sensorLiveEnd = 0;
     }
-    if (browse.page == FlightModes && (browse.next & FlightTrimQuery) == FlightTrimQuery) {
+    if (browse.page == FlightModePage && (browse.next & FlightTrimQuery) == FlightTrimQuery) {
       previewSlot = -1;
       const unsigned slot = browse.next & 0xf, trim = (browse.next >> 4) & 7;
-      if (slot < pageSize(FlightModes) && trim < keysGetMaxTrims()) fillFlightTrimChoices(browse.row, slot, trim);
+      if (slot < pageSize(FlightModePage) && trim < keysGetMaxTrims()) fillFlightTrimChoices(browse.row, slot, trim);
       else browse.status = 1;
-      browse.next = pageSize(FlightModes);
-    } else if (browse.page == FlightModes && (browse.next & MixSpecOffset)) {
+      browse.next = pageSize(FlightModePage);
+    } else if (browse.page == FlightModePage && (browse.next & MixSpecOffset)) {
       previewSlot = -1;
       const unsigned slot = browse.next & ~MixSpecOffset;
-      if (slot < pageSize(FlightModes)) fillFlightModeSpec(browse.row, slot);
+      if (slot < pageSize(FlightModePage)) fillFlightModeSpec(browse.row, slot);
       else browse.status = 1;
-      browse.next = pageSize(FlightModes);
-    } else if (browse.page == FlightModes && (browse.next & MixChoiceOffset)) {
+      browse.next = pageSize(FlightModePage);
+    } else if (browse.page == FlightModePage && (browse.next & MixChoiceOffset)) {
       previewSlot = -1;
       browse.flightQuery = browse.next;
       browse.next &= 0x03ff;
