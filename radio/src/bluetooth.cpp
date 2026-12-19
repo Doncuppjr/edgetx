@@ -1126,6 +1126,9 @@ void bluetoothPrepareRioModel()
                 (g_model.extendedLimits ? 8 : 0) |
                 (isModuleELRS(INTERNAL_MODULE) ? 16 : 0) |
                 (isModuleELRS(EXTERNAL_MODULE) ? 32 : 0) | 64;  // Model Trainer page.
+#if defined(USBJ_EX)
+  settings[3] |= 128;  // Model USB Joystick settings.
+#endif
   settings[4] = g_model.trainerData.mode;
   settings[5] = g_eeGeneral.stickMode + 1;
   settings[14] = getFlightMode();

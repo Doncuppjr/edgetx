@@ -27,6 +27,9 @@
 #include "pulses/modules_helpers.h"
 #include "tasks/mixer_task.h"
 #include "rio_model_files.h"
+#if defined(USBJ_EX)
+#include "usb_joystick.h"
+#endif
 #if defined(GUI) && defined(COLORLCD)
 #include "gui/colorlcd/menus.h"
 #include "view_main.h"
@@ -34,7 +37,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage, RfModules, TrainerPage, ModelMetadata };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage, RfModules, TrainerPage, ModelMetadata, UsbJoystickPage };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -94,6 +97,10 @@ enum TrainerField : uint8_t {
 };
 
 constexpr uint16_t MetadataRoute = 0x0400;
+constexpr uint16_t JoystickRoute = 0x0200;
+constexpr uint16_t JoystickRouteMask = 0xfe00;
+constexpr unsigned JoystickChannel = 0x100, JoystickRowsPerChannel = 8;
+constexpr uint8_t JoystickEditMarker = 0x34;
 constexpr unsigned MetadataImages = 256;
 constexpr unsigned MetadataLimit = 1024;
 constexpr uint8_t MetadataEditMarker = 0x33;
@@ -118,7 +125,7 @@ enum SetupField : uint8_t {
   FeatureTelemetry
 };
 static_assert(FeatureTelemetry < 32);
-enum SetupKind : uint8_t { SetupChoice, SetupSource, SetupNumber, SetupReadOnly };
+enum SetupKind : uint8_t { SetupChoice, SetupSource, SetupNumber, SetupReadOnly, SetupAction };
 constexpr uint8_t TimerEditMarker = 0x50;
 constexpr unsigned TimerNameParts = (LEN_TIMER_NAME + 1) / 2;
 enum TimerField : uint8_t {
@@ -2667,8 +2674,200 @@ uint8_t applyMetadataEdit(const uint8_t (&request)[7])
 }
 #endif
 
+
+#if defined(USBJ_EX)
+enum JoystickField : uint8_t {
+  JoystickMode = 1, JoystickInterface, JoystickCutout, JoystickChannels,
+  JoystickApply, JoystickChannelMode, JoystickInversion, JoystickButtonMode,
+  JoystickPositions, JoystickButton, JoystickAxis, JoystickSim,
+  JoystickClear, JoystickCollision
+};
+static_assert(JoystickChannel + JoystickRowsPerChannel * USBJ_MAX_JOYSTICK_CHANNELS <= JoystickRoute);
+constexpr const char* joystickConflicts[] = {"None", STR_USBJOYSTICK_BTN_COLLISION,
+                                            STR_USBJOYSTICK_AXIS_COLLISION};
+
+uint16_t joystickRevision()
+{
+  const uint8_t mode[] = {g_model.usbJoystickExtMode, g_model.usbJoystickIfMode,
+                          g_model.usbJoystickCircularCut};
+  const auto model = activeModelId();
+  return rowRevision(mode, JoystickEditMarker) ^
+         rowRevision(g_model.usbJoystickCh, JoystickChannelMode) ^ model ^ (model >> 16);
+}
+
+unsigned joystickPageEnd(unsigned first)
+{
+  if (first < JoystickChannel) return JoystickApply;
+  return JoystickChannel + ((first - JoystickChannel) / JoystickRowsPerChannel + 1) *
+         JoystickRowsPerChannel;
+}
+
+unsigned joystickFieldAt(unsigned cursor, unsigned& channel)
+{
+  channel = 0;
+  if (cursor < JoystickChannel) return cursor + 1;
+  channel = (cursor - JoystickChannel) / JoystickRowsPerChannel;
+  if (channel >= USBJ_MAX_JOYSTICK_CHANNELS) return 0;
+  const auto& config = *usbJChAddress(channel);
+  switch ((cursor - JoystickChannel) % JoystickRowsPerChannel) {
+    case 0: return JoystickChannelMode;
+    case 1: return JoystickInversion;
+    case 2:
+      switch (config.mode) {
+        case USBJOYS_CH_BUTTON: return JoystickButtonMode;
+        case USBJOYS_CH_AXIS: return JoystickAxis;
+        case USBJOYS_CH_SIM: return JoystickSim;
+        default: return 0;
+      }
+    case 3: return JoystickPositions;
+    case 4: return JoystickButton;
+    case 5: return JoystickClear;
+    case 6: return JoystickCollision;
+    default: return 0;
+  }
+}
+
+bool joystickSetting(unsigned field, unsigned channel, SetupSetting& spec)
+{
+  if (field == JoystickMode) {
+    spec = {STR_USBJOYSTICK_EXTMODE, g_model.usbJoystickExtMode, 0, 1,
+            SetupChoice, STR_VUSBJOYSTICK_EXTMODE};
+    return channel == 0;
+  }
+  if (!usbJoystickExtMode() || channel >= USBJ_MAX_JOYSTICK_CHANNELS) return false;
+  const auto& config = *usbJChAddress(channel);
+  switch (field) {
+    case JoystickInterface:
+      spec = {STR_USBJOYSTICK_IF_MODE, g_model.usbJoystickIfMode, 0, USBJOYS_LAST,
+              SetupChoice, STR_VUSBJOYSTICK_IF_MODE};
+      return channel == 0;
+    case JoystickCutout:
+      spec = {STR_USBJOYSTICK_CIRC_COUTOUT, g_model.usbJoystickCircularCut, 0, USBJOYS_CC_LAST,
+              SetupChoice, STR_VUSBJOYSTICK_CIRC_COUTOUT};
+      return channel == 0;
+    case JoystickChannels:
+      spec = {"Channel settings", USBJ_MAX_JOYSTICK_CHANNELS, 0, USBJ_MAX_JOYSTICK_CHANNELS,
+              SetupAction};
+      return channel == 0;
+    case JoystickApply:
+      spec = {"Apply changes", 1, 1, 1, SetupAction};
+      return channel == 0 && usbJoystickActive();
+    case JoystickChannelMode:
+      spec = {STR_USBJOYSTICK_CH_MODE, config.mode, 0, USBJOYS_CH_LAST,
+              SetupChoice, STR_VUSBJOYSTICK_CH_MODE};
+      return true;
+    case JoystickInversion:
+      spec = {STR_USBJOYSTICK_CH_INVERSION, config.inversion, 0, 1, SetupChoice, offOn};
+      return true;
+    case JoystickButtonMode:
+      spec = {STR_USBJOYSTICK_CH_BTNMODE, config.param, 0, USBJOYS_BTN_MODE_LAST,
+              SetupChoice, STR_VUSBJOYSTICK_CH_BTNMODE};
+      return config.mode == USBJOYS_CH_BUTTON;
+    case JoystickPositions:
+      spec = {STR_USBJOYSTICK_CH_SWPOS, config.switch_npos, 0, 7,
+              config.param == USBJOYS_BTN_MODE_SW_EMU || config.param == USBJOYS_BTN_MODE_DELTA
+                  ? SetupReadOnly : SetupChoice, STR_VUSBJOYSTICK_CH_SWPOS};
+      return config.mode == USBJOYS_CH_BUTTON;
+    case JoystickButton:
+      spec = {STR_USBJOYSTICK_CH_BTNNUM, config.btn_num, 0, USBJ_BUTTON_SIZE - 1, SetupNumber};
+      return config.mode == USBJOYS_CH_BUTTON;
+    case JoystickAxis:
+      spec = {STR_USBJOYSTICK_CH_AXIS, config.param, 0, USBJOYS_AXIS_LAST, SetupChoice, STR_VUSBJOYSTICK_CH_AXIS};
+      return config.mode == USBJOYS_CH_AXIS;
+    case JoystickSim:
+      spec = {STR_USBJOYSTICK_CH_SIM, config.param, 0, USBJOYS_SIM_LAST, SetupChoice, STR_VUSBJOYSTICK_CH_SIM};
+      return config.mode == USBJOYS_CH_SIM;
+    case JoystickClear:
+      spec = {STR_CLEAR, 1, 1, 1, SetupAction};
+      return config.mode != USBJOYS_CH_NONE || config.inversion || config.param ||
+             config.btn_num || config.switch_npos;
+    case JoystickCollision: {
+      const int conflict = isUSBBtnNumCollision(channel) ? 1 :
+                           isUSBAxisCollision(channel) || isUSBSimCollision(channel) ? 2 : 0;
+      spec = {"Mapping conflict", conflict, 0, 2, SetupReadOnly, joystickConflicts};
+      return conflict != 0;
+    }
+    default: return false;
+  }
+}
+
+void fillJoystickRow(Row& row, unsigned cursor)
+{
+  unsigned channel;
+  const auto field = joystickFieldAt(cursor, channel);
+  SetupSetting spec{};
+  if (!joystickSetting(field, channel, spec)) return;
+  row.number(field);
+  row.number(channel);
+  row.number(joystickRevision());
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.signedNumber(spec.value);
+  row.add(spec.label, 40);
+  row.number(spec.kind);
+  row.signedNumber(spec.min);
+  row.signedNumber(spec.max);
+  row.number(0xffffu);
+  if (spec.kind == SetupChoice) {
+    for (int i = spec.min; i <= spec.max; ++i) row.add(spec.labels[i - spec.min]);
+  } else if (spec.kind == SetupReadOnly && spec.labels) {
+    row.add(spec.labels[spec.value - spec.min], 48);
+  }
+}
+
+uint8_t applyJoystickEdit(const uint8_t (&request)[7])
+{
+  unsigned field = request[2], channel = request[3];
+  unsigned value = request[4];
+  const uint16_t revision = request[5] | uint16_t(request[6]) << 8;
+  {
+    MixerExclusion lock;
+    if (modelMayBeLive()) return Live;
+    if (revision != joystickRevision()) return Stale;
+    SetupSetting spec{};
+    if (!joystickSetting(field, channel, spec) || field == JoystickChannels ||
+        spec.kind == SetupReadOnly || value < unsigned(spec.min) || value > unsigned(spec.max))
+      return Invalid;
+    if (field != JoystickApply && field != JoystickClear && value == unsigned(spec.value)) return Applied;
+    auto& config = *usbJChAddress(channel);
+    switch (field) {
+      case JoystickMode: g_model.usbJoystickExtMode = value; break;
+      case JoystickInterface: g_model.usbJoystickIfMode = value; break;
+      case JoystickCutout: g_model.usbJoystickCircularCut = value; break;
+      case JoystickChannelMode:
+        config.mode = value;
+        if ((value == USBJOYS_CH_AXIS && config.param > USBJOYS_AXIS_LAST) ||
+            (value == USBJOYS_CH_SIM && config.param > USBJOYS_SIM_LAST) ||
+            (value == USBJOYS_CH_BUTTON && config.param > USBJOYS_BTN_MODE_LAST)) config.param = 0;
+        if (value == USBJOYS_CH_BUTTON && config.param == USBJOYS_BTN_MODE_SW_EMU) config.switch_npos = 0;
+        if (value == USBJOYS_CH_BUTTON && config.param == USBJOYS_BTN_MODE_DELTA) config.switch_npos = 1;
+        break;
+      case JoystickInversion: config.inversion = value; break;
+      case JoystickButtonMode:
+        config.param = value;
+        if (value == USBJOYS_BTN_MODE_SW_EMU) config.switch_npos = 0;
+        if (value == USBJOYS_BTN_MODE_DELTA) config.switch_npos = 1;
+        break;
+      case JoystickPositions: config.switch_npos = value; break;
+      case JoystickButton: config.btn_num = value; break;
+      case JoystickAxis:
+      case JoystickSim: config.param = value; break;
+      case JoystickClear: config = {}; break;
+      case JoystickApply: break;
+      default: return Invalid;
+    }
+    if (field != JoystickApply) storageDirty(EE_MODEL);
+  }
+  if (field == JoystickApply) onUSBJoystickModelChanged();
+  return Applied;
+}
+#endif
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
+#if defined(USBJ_EX)
+  if (request[0] == 0xff && request[1] == JoystickEditMarker)
+    return applyJoystickEdit(request);
+#endif
 #if defined(STORAGE_MODELSLIST) && LEN_BITMAP_NAME > 0
   if (request[0] == 0xff && request[1] == MetadataEditMarker)
     return applyMetadataEdit(request);
@@ -2834,6 +3033,14 @@ bool rowAvailable(uint8_t page, uint16_t index)
     case Curves: return validCurve(index);
 #if defined(STORAGE_MODELSLIST) && LEN_BITMAP_NAME > 0
     case ModelMetadata: return true;
+#endif
+#if defined(USBJ_EX)
+    case UsbJoystickPage: {
+      unsigned channel;
+      auto field = joystickFieldAt(index, channel);
+      SetupSetting spec{};
+      return joystickSetting(field, channel, spec);
+    }
 #endif
     case ModelSetupPage: return setupRowAvailable(index);
     case RfModules: return rfRowAvailable(index);
@@ -3568,6 +3775,11 @@ void fillRow(Row& row, uint8_t page, uint16_t index)
       fillMetadataRow(row, index);
       break;
 #endif
+#if defined(USBJ_EX)
+    case UsbJoystickPage:
+      fillJoystickRow(row, index);
+      break;
+#endif
     case ModelSetupPage:
       fillSetupRow(row, index);
       break;
@@ -3724,6 +3936,12 @@ void bluetoothPrepareRioBrowse()
         loadModelImages(browse.next - MetadataImages);
         browse.next = MetadataImages;
       }
+    } else
+#endif
+#if defined(USBJ_EX)
+    if (browse.page == Telemetry && (browse.next & JoystickRouteMask) == JoystickRoute) {
+      browse.page = UsbJoystickPage;
+      browse.next &= ~JoystickRouteMask;
     } else
 #endif
     if (browse.page == Telemetry && (browse.next & SpecialBrowseRoute) == SpecialBrowseRoute) {
@@ -3937,6 +4155,9 @@ void bluetoothPrepareRioBrowse()
   const unsigned end =
 #if defined(STORAGE_MODELSLIST) && LEN_BITMAP_NAME > 0
                        browse.page == ModelMetadata ? metadataEnd(browse.first) :
+#endif
+#if defined(USBJ_EX)
+                       browse.page == UsbJoystickPage ? joystickPageEnd(browse.first) :
 #endif
                        browse.page == ModelSetupPage ? setupPageEnd(browse.first) :
                        browse.page == RfModules ? rfPageEnd(browse.first) :
