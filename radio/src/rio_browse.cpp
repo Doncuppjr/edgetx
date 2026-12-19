@@ -16,6 +16,7 @@
 #include "mixes.h"
 #include "pulses/modules_helpers.h"
 #include "tasks/mixer_task.h"
+#include "rio_model_files.h"
 
 namespace {
 
@@ -999,10 +1000,13 @@ void bluetoothPrepareRioBrowse()
   if (resultPending && (bluetoothQueueRioBrowse(result) ||
                        tmr10ms_t(now - resultAt) > 300)) resultPending = false;
   uint8_t edit[7];
+  rioModelFilesTick(now);
   if (!resultPending && bluetoothTakeRioInputEdit(edit)) {
+    memset(result, 0, sizeof(result));
     result[0] = 1;
     result[1] = 10;
-    result[2] = applyEdit(edit);
+    result[2] = edit[0] == 0xff && edit[1] >= 0x80
+        ? rioModelFilesCommand(edit, result + 10, now, modelMayBeLive()) : applyEdit(edit);
     memcpy(result + 3, edit, sizeof(edit));
     resultAt = now;
     resultPending = !bluetoothQueueRioBrowse(result);
