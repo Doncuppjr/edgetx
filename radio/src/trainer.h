@@ -22,6 +22,7 @@
 #pragma once
 
 #include "dataconstants.h"
+#include "edgetx_types.h"
 
 // Trainer input channels
 extern int16_t trainerInput[MAX_TRAINER_CHANNELS];
@@ -39,6 +40,23 @@ void trainerSetTimer(uint16_t t);
 void checkTrainerSettings();
 void forceResetTrainerSettings();
 void stopTrainer();
+
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+enum RioTrainerOrigin : uint8_t { RioTrainerSignal = 1, RioTrainerYacht };
+struct RioTrainerSnapshot {
+  int16_t channels[MAX_TRAINER_CHANNELS];
+  tmr10ms_t at;
+  uint32_t generation;
+  uint8_t first;
+  uint8_t count;
+  uint8_t mode;
+  RioTrainerOrigin origin;
+};
+
+void setRioTrainerMonitor(bool enabled);
+void publishRioTrainerFrame(unsigned first, unsigned count, RioTrainerOrigin origin = RioTrainerSignal);
+bool getRioTrainerSnapshot(RioTrainerSnapshot& snapshot);
+#endif
 
 // Allows notifications on trainer setting change (old_mode, new_mode)
 void trainerSetChangeCb(void (*changeCb)(uint8_t, uint8_t));

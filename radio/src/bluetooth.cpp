@@ -287,6 +287,9 @@ void Bluetooth::processTrainerFrame(const uint8_t * buffer)
   }
 
   recordTrainerFrame();
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+  publishRioTrainerFrame(0, BLUETOOTH_TRAINER_CHANNELS);
+#endif
 }
 
 #if defined(UART4_POSE_AUDIO_BENCH)
@@ -348,6 +351,9 @@ void Bluetooth::processPoseFrame(const uint8_t* buffer)
   }
 #endif
   recordTrainerFrame();
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+  publishRioTrainerFrame(0, 3, RioTrainerYacht);
+#endif
 }
 #endif
 
@@ -1119,7 +1125,7 @@ void bluetoothPrepareRioModel()
                 (g_model.throttleReversed ? 4 : 0) |
                 (g_model.extendedLimits ? 8 : 0) |
                 (isModuleELRS(INTERNAL_MODULE) ? 16 : 0) |
-                (isModuleELRS(EXTERNAL_MODULE) ? 32 : 0);
+                (isModuleELRS(EXTERNAL_MODULE) ? 32 : 0) | 64;  // Model Trainer page.
   settings[4] = g_model.trainerData.mode;
   settings[5] = g_eeGeneral.stickMode + 1;
   settings[14] = getFlightMode();

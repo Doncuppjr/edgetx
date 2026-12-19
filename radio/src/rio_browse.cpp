@@ -34,7 +34,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage, RfModules };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage, RfModules, TrainerPage };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -81,6 +81,16 @@ enum RfField : uint8_t {
   RfSbusInversion, RfCrsfBaud, RfCrsfArming, RfCrsfSwitch, RfGhostRaw,
   RfR9mPower, RfInternalBaud,
   RfFieldCount
+};
+// Setup uses this route only for lower cursors. Reserve its last block
+// for trainer queries while keeping the existing Anchor browse envelope.
+constexpr uint16_t TrainerBrowseRoute = 0x9f00;
+constexpr uint8_t TrainerEditMarker = 0x32;
+constexpr unsigned TrainerSpec = 0x10, TrainerModes = 0x40;
+static_assert(MIXSRC_LAST_TRIM < 0x100 && MAX_TRAINER_CHANNELS <= 16);
+enum TrainerField : uint8_t {
+  TrainerModeField = 1, TrainerFirstChannel, TrainerLastChannel, TrainerFrameLength,
+  TrainerPulseDelay, TrainerPolarity, TrainerFieldCount
 };
 constexpr uint8_t SetupEditMarker = 0x30;
 constexpr unsigned SetupThrottle = 0x100, SetupTrims = 0x200, SetupWarnings = 0x300;
@@ -2273,12 +2283,147 @@ void fillRfRow(Row& row, unsigned cursor)
   }
 }
 
+bool trainerFieldSpec(unsigned field, SetupSetting& spec)
+{
+  const auto& trainer = g_model.trainerData;
+  if (field == TrainerModeField) {
+    spec = {"Mode", trainer.mode, TRAINER_MODE_MIN(), TRAINER_MODE_MAX(), SetupSource};
+    return true;
+  }
+  // EdgeTX's model Trainer page exposes these fields in jack slave mode.
+  if (trainer.mode != TRAINER_MODE_SLAVE) return false;
+  switch (field) {
+    case TrainerFirstChannel:
+      spec = {"First channel", trainer.channelsStart + 1, 1,
+              MAX_OUTPUT_CHANNELS - (trainer.channelsCount + 8) + 1, SetupNumber, nullptr, 1};
+      break;
+    case TrainerLastChannel:
+      spec = {"Last channel", trainer.channelsStart + trainer.channelsCount + 8,
+              trainer.channelsStart + MIN_TRAINER_CHANNELS,
+              std::min<int>(MAX_OUTPUT_CHANNELS, trainer.channelsStart + MAX_TRAINER_CHANNELS),
+              SetupNumber, nullptr, 1};
+      break;
+    case TrainerFrameLength:
+      spec = {"PPM frame length", trainer.frameLength * PPM_STEP_SIZE + PPM_DEF_PERIOD,
+              125, 35 * PPM_STEP_SIZE + PPM_DEF_PERIOD, SetupNumber, nullptr, PPM_STEP_SIZE};
+      break;
+    case TrainerPulseDelay:
+      spec = {"PPM pulse delay", trainer.delay * 50 + 300, 100, 800, SetupNumber, nullptr, 50};
+      break;
+    case TrainerPolarity:
+      spec = {"PPM polarity", trainer.pulsePol, 0, 1, SetupChoice, STR_PPM_POL};
+      break;
+    default:
+      return false;
+  }
+  return true;
+}
+
+uint16_t trainerRevision()
+{
+  const uint8_t exType = g_model.moduleData[EXTERNAL_MODULE].type;
+  return rowRevision(g_model.trainerData, TrainerEditMarker) ^ rowRevision(exType, 0);
+}
+
+uint8_t applyTrainerEdit(const uint8_t (&request)[7])
+{
+  const unsigned field = request[2] & 0x1f;
+  const uint16_t revision = request[4] | uint16_t(request[5]) << 8;
+  const unsigned packed = request[3] | (unsigned(request[2] >> 5) << 8);
+  const int value = (packed & 0x400) ? int(packed) - 0x800 : int(packed);
+  MixerExclusion lock;
+  if (modelMayBeLive()) return Live;
+  if (request[6] || revision != trainerRevision()) return Stale;
+  SetupSetting spec{};
+  if (!trainerFieldSpec(field, spec) || value < spec.min || value > spec.max) return Invalid;
+  if (spec.kind == SetupNumber && (value - spec.min) % spec.mask) return Invalid;
+  if (spec.value == value) return Applied;
+  auto& trainer = g_model.trainerData;
+  switch (field) {
+    case TrainerModeField:
+      if (!isTrainerModeAvailable(value)) return Invalid;
+      // The serial Bluetooth manager handles changes of role. Keep the
+      // existing Anchor session for modes that do not change that role.
+      trainer.mode = value;
+      trainerSetTimer(0);
+      break;
+    case TrainerFirstChannel:
+      trainer.channelsStart = value - 1;
+      break;
+    case TrainerLastChannel:
+      trainer.channelsCount = value - trainer.channelsStart - 8;
+      setDefaultPpmFrameLengthTrainer();
+      break;
+    case TrainerFrameLength: trainer.frameLength = (value - PPM_DEF_PERIOD) / PPM_STEP_SIZE; break;
+    case TrainerPulseDelay: trainer.delay = (value - 300) / 50; break;
+    case TrainerPolarity: trainer.pulsePol = value; break;
+    default: return Invalid;
+  }
+  storageDirty(EE_MODEL);
+  return Applied;
+}
+
+unsigned trainerPageEnd(unsigned first)
+{
+  if (first < TrainerSpec) return 1;
+  if (first < TrainerModes) return TrainerSpec + TrainerFieldCount;
+  return TrainerModes + TRAINER_MODE_MAX() + 1;
+}
+
+bool trainerRowAvailable(unsigned cursor)
+{
+  if (cursor < TrainerSpec) return cursor == 0;
+  if (cursor >= TrainerModes)
+    return cursor < trainerPageEnd(cursor) && isTrainerModeAvailable(cursor - TrainerModes);
+  SetupSetting spec{};
+  return trainerFieldSpec(cursor - TrainerSpec, spec);
+}
+
+void fillTrainerRow(Row& row, unsigned cursor)
+{
+  if (cursor < TrainerSpec) {
+    row.number(0);
+    return;
+  }
+  if (cursor >= TrainerModes) {
+    const auto mode = cursor - TrainerModes;
+    row.number(mode);
+    row.add(STR_VTRAINERMODES[mode], 40);
+    return;
+  }
+  const unsigned field = cursor - TrainerSpec;
+  SetupSetting spec{};
+  if (!trainerFieldSpec(field, spec)) return;
+  row.number(field);
+  row.number(0);
+  row.number(trainerRevision());
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.signedNumber(spec.value);
+  row.add(spec.label, 40);
+  row.number(spec.kind);
+  row.signedNumber(spec.min);
+  row.signedNumber(spec.max);
+  row.number(spec.mask);
+  if (field == TrainerModeField) {
+    row.add(spec.value <= TRAINER_MODE_MAX() ? STR_VTRAINERMODES[spec.value] : "", 40);
+    row.number(TrainerModes);
+  } else if (field == TrainerPolarity) {
+    for (int i = spec.min; i <= spec.max; ++i) row.add(spec.labels[i - spec.min], 40);
+  } else if (field == TrainerFrameLength) {
+    row.add("0.1 ms");
+  } else if (field == TrainerPulseDelay) {
+    row.add("µs");
+  }
+}
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
 #if defined(GVARS)
   if (request[0] == 0xff && (request[1] & 0xf0) == GVarEditMarker)
     return applyGVarEdit(request);
 #endif
+  if (request[0] == 0xff && request[1] == TrainerEditMarker)
+    return applyTrainerEdit(request);
   if (request[0] == 0xff && request[1] == RfEditMarker)
     return applyRfEdit(request);
   if (request[0] == 0xff && request[1] == SetupEditMarker)
@@ -2427,6 +2572,7 @@ bool rowAvailable(uint8_t page, uint16_t index)
     case Curves: return validCurve(index);
     case ModelSetupPage: return setupRowAvailable(index);
     case RfModules: return rfRowAvailable(index);
+    case TrainerPage: return trainerRowAvailable(index);
     default: return true;
   }
 }
@@ -2781,6 +2927,55 @@ void fillLogicalChoice(Row& row, LogicalChoices kind, unsigned index)
 
 void prepareRuleLive(tmr10ms_t now)
 {
+  static RioTrainerSnapshot trainerFrame;
+  static uint8_t trainerChunk, trainerSequence;
+  static uint32_t trainerFrameModel;
+  if (ruleLivePage == TrainerPage && activeModelId() == ruleLiveModel) {
+    if (trainerChunk && (trainerFrameModel != ruleLiveModel ||
+                         trainerFrame.mode != g_model.trainerData.mode ||
+                         now - trainerFrame.at >= 100)) {
+      trainerChunk = 0;
+      ++trainerSequence;
+    }
+    if (!trainerChunk) {
+      if (now - ruleLiveSent < 10) return;
+      trainerFrameModel = ruleLiveModel;
+      if (!getRioTrainerSnapshot(trainerFrame)) {
+        trainerFrame.count = 0;
+        trainerFrame.first = 0;
+        trainerFrame.origin = RioTrainerSignal;
+        trainerFrame.mode = g_model.trainerData.mode;
+      }
+    }
+    // Carry the model ID, sample sequence, channel offset and input source.
+    // All fragments describe one completed trainer sample.
+    uint8_t packet[20] = {1, 21};
+    for (unsigned i = 0; i < 4; ++i) packet[2 + i] = ruleLiveModel >> (8 * i);
+    packet[6] = trainerSequence;
+    packet[7] = (trainerFrame.first << 4) | trainerChunk;
+    packet[8] = trainerFrame.count;
+    packet[9] = (trainerFrame.mode << 4) | trainerFrame.origin;
+    const unsigned first = trainerChunk * 5;
+    for (unsigned i = 0; i < 5 && first + i < trainerFrame.count; ++i) {
+      const auto value = uint16_t(trainerFrame.channels[first + i]);
+      packet[10 + i * 2] = value;
+      packet[11 + i * 2] = value >> 8;
+    }
+    if (bluetoothQueueRioLive(packet)) {
+      if (first + 5 >= trainerFrame.count) {
+        trainerChunk = 0;
+        ++trainerSequence;
+        ruleLiveSent = now;
+      } else {
+        ++trainerChunk;
+      }
+    }
+    return;
+  }
+  if (trainerChunk) {
+    trainerChunk = 0;
+    ++trainerSequence;
+  }
   if (!ruleLivePage || activeModelId() != ruleLiveModel || tmr10ms_t(now - ruleLiveSent) < 20) return;
   if (ruleLivePage == RfModules) {
     uint8_t packet[20] = {1, 20};
@@ -3097,6 +3292,9 @@ void fillRow(Row& row, uint8_t page, uint16_t index)
       break;
     }
 #endif
+    case TrainerPage:
+      fillTrainerRow(row, index);
+      break;
     case RfModules:
       fillRfRow(row, index);
       break;
@@ -3251,6 +3449,9 @@ void bluetoothPrepareRioBrowse()
     if (browse.page == Telemetry && (browse.next & SpecialBrowseRoute) == SpecialBrowseRoute) {
       browse.page = SpecialFunctions;
       browse.next &= ~SpecialBrowseRoute;
+    } else if (browse.page == Telemetry && (browse.next & 0xff00) == TrainerBrowseRoute) {
+      browse.page = TrainerPage;
+      browse.next &= 0xff;
     } else if (browse.page == Telemetry && (browse.next & SetupRouteMask) == RfBrowseRoute) {
       browse.page = RfModules;
       browse.next &= ~RfBrowseRoute;
@@ -3276,7 +3477,9 @@ void bluetoothPrepareRioBrowse()
       browse.next &= ~FlightBrowseRoute;
     }
     ruleLivePage = browse.page == LogicalSwitches || browse.page == SpecialFunctions ||
-                   browse.page == TimerPage || browse.page == RfModules ? browse.page : 0;
+                   browse.page == TimerPage || browse.page == RfModules ||
+                   browse.page == TrainerPage ? browse.page : 0;
+    setRioTrainerMonitor(ruleLivePage == TrainerPage);
     if (ruleLivePage) ruleLiveModel = activeModelId();
     if (browse.page != SpecialFunctions) specialFocus = -1;
     browse.started = now;
@@ -3453,6 +3656,7 @@ void bluetoothPrepareRioBrowse()
   const auto switchChoice = [&](unsigned index) { return (browse.switchQuery & BrowseSwitchInverted) ? -int(index) : int(index); };
   const unsigned end = browse.page == ModelSetupPage ? setupPageEnd(browse.first) :
                        browse.page == RfModules ? rfPageEnd(browse.first) :
+                       browse.page == TrainerPage ? trainerPageEnd(browse.first) :
                        switchChoices ? unsigned(SWSRC_LAST_IN_MIXES) + 1 :
                        specialFileChoices ? specialFiles.count :
                        specialChoices ? specialChoiceEnd(specialKind) : logicalChoices ? logicalChoiceEnd(logicalKind) : sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)

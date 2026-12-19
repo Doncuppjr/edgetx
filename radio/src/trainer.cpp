@@ -24,6 +24,54 @@
 #include "edgetx.h"
 #include "serial.h"
 
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+#include <atomic>
+
+namespace {
+std::atomic<bool> rioTrainerMonitor{false};
+std::atomic_flag rioTrainerLock = ATOMIC_FLAG_INIT;
+std::atomic<uint32_t> rioTrainerGeneration{0};
+RioTrainerSnapshot rioTrainerSnapshot{};
+}
+
+void setRioTrainerMonitor(bool enabled)
+{
+  if (rioTrainerMonitor.exchange(enabled, std::memory_order_relaxed) != enabled)
+    rioTrainerGeneration.fetch_add(1, std::memory_order_release);
+}
+
+void publishRioTrainerFrame(unsigned first, unsigned count, RioTrainerOrigin origin)
+{
+  if (!rioTrainerMonitor.load(std::memory_order_relaxed) || !count ||
+      first >= MAX_TRAINER_CHANNELS || count > MAX_TRAINER_CHANNELS - first) return;
+  if (rioTrainerLock.test_and_set(std::memory_order_acquire)) return;
+  const auto now = get_tmr10ms();
+  const auto generation = rioTrainerGeneration.load(std::memory_order_acquire);
+  if (rioTrainerSnapshot.generation != generation || rioTrainerSnapshot.mode != currentTrainerMode ||
+      rioTrainerSnapshot.origin != origin || now - rioTrainerSnapshot.at >= 5) {
+    for (unsigned i = 0; i < count; ++i) rioTrainerSnapshot.channels[i] = trainerInput[first + i];
+    rioTrainerSnapshot.at = now;
+    rioTrainerSnapshot.generation = generation;
+    rioTrainerSnapshot.first = first;
+    rioTrainerSnapshot.count = count;
+    rioTrainerSnapshot.mode = currentTrainerMode;
+    rioTrainerSnapshot.origin = origin;
+  }
+  rioTrainerLock.clear(std::memory_order_release);
+}
+
+bool getRioTrainerSnapshot(RioTrainerSnapshot& snapshot)
+{
+  if (rioTrainerLock.test_and_set(std::memory_order_acquire)) return false;
+  snapshot = rioTrainerSnapshot;
+  rioTrainerLock.clear(std::memory_order_release);
+  return snapshot.count && snapshot.mode == currentTrainerMode &&
+         snapshot.mode == g_model.trainerData.mode && isTrainerValid() &&
+         snapshot.generation == rioTrainerGeneration.load(std::memory_order_acquire) &&
+         get_tmr10ms() - snapshot.at < 100;
+}
+#endif
+
 // Timer gets decremented in per10ms()
 #define TRAINER_IN_VALID_TIMEOUT 100 // 1s
 
@@ -119,6 +167,9 @@ void stopTrainer()
     _on_change_cb(currentTrainerMode, 0xFF);
   }
   currentTrainerMode = 0xFF;
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+  rioTrainerGeneration.fetch_add(1, std::memory_order_release);
+#endif
 
   // Forget any previous link, so a new model or trainer mode
   // does not inherit a stale connected/lost status

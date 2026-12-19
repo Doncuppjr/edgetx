@@ -122,4 +122,7 @@ static void sbusProcessFrame(int16_t* pulses, uint8_t* sbus, uint32_t size)
   }
 
   trainerResetTimer();
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+  publishRioTrainerFrame(0, MAX_TRAINER_CHANNELS);
+#endif
 }
