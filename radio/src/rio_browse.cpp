@@ -229,6 +229,7 @@ constexpr uint8_t InputFieldFlag = 0x80;
 constexpr uint16_t InputDetailsV2 = 0x0100;
 constexpr uint16_t InputTelemetryChoices = 0x1000;
 constexpr uint16_t InputCurveSourceChoices = 0x0800;
+static_assert(unsigned(MIXSRC_LAST) < InputCurveSourceChoices);
 static_assert(MAX_EXPOS <= MixSlotMask + 1);
 enum InputField : uint8_t {
   InputSource = 1, InputSwitch, InputSide, InputTrim, InputFlightModes,
@@ -255,7 +256,8 @@ int inputTelemetrySensor(const ExpoData& line)
 
 int inputTelemetryScaleMax(const ExpoData& line)
 {
-  return maxTelemValue(abs(line.srcRaw) - MIXSRC_FIRST_TELEM + 1);
+  constexpr int maxStoredScale = (1 << 14) - 1;  // ExpoData::scale
+  return std::min<int>(maxTelemValue(abs(line.srcRaw) - MIXSRC_FIRST_TELEM + 1), maxStoredScale);
 }
 
 bool inputNameField(InputField field)
