@@ -7,6 +7,7 @@
 #include "edgetx.h"
 #include "hal/usb_driver.h"
 #include "hal/adc_driver.h"
+#include "lib_file.h"
 #include "translations/tts/tts.h"
 #include "lua/lua_api.h"
 #include "bluetooth_driver.h"
@@ -49,6 +50,9 @@ constexpr uint16_t SpecialChoiceQuery = 0x4000;
 constexpr uint16_t SpecialFileQuery = 0xc000;
 constexpr uint16_t SpecialChoiceIndex = 0x01ff;
 constexpr uint8_t SpecialEdit = 0xf0;
+constexpr int SpecialLogMinimum = 1;
+constexpr int SpecialLogMaximum = 255;
+constexpr int SpecialLogDefault = 10;
 constexpr uint32_t SpecialRevisionMask = 0x3ffffu;
 static_assert(MAX_SPECIAL_FUNCTIONS <= 64);
 
@@ -183,7 +187,6 @@ struct Browse {
   uint16_t mixQuery = 0;
   uint16_t sensorQuery = 0;
   uint16_t logicalQuery = 0;
-  uint16_t specialQuery = 0;
   uint16_t specialQuery = 0;
   uint16_t first = 0;
 };
@@ -1268,14 +1271,14 @@ bool specialFieldDescriptor(const CustomFunctionData& line, SpecialField field, 
     case FUNC_SET_FAILSAFE: return select("Module", value, 0, NUM_MODULES - 1);
     case FUNC_HAPTIC: return number("Pattern", value, 0, 3);
     case FUNC_LOGS:
-      return number("Interval (s)", value, SD_LOGS_PERIOD_MIN, SD_LOGS_PERIOD_MAX, 1);
+      return number("Interval (s)", value, SpecialLogMinimum, SpecialLogMaximum, 1);
 #if defined(COLORLCD)
     case FUNC_SET_SCREEN:
       return number("Screen", value, 1, ViewMain::instance()->getMainViewsCount());
 #endif
 #if defined(FUNCTION_SWITCHES)
     case FUNC_PUSH_CUST_SWITCH:
-      return number("Interval (s)", value, 0, 250, 1);
+      return number("Interval (s)", value, 0, 255, 1);
 #endif
     case FUNC_ADJUST_GVAR: {
       const auto mode = line.all.mode;
@@ -1313,7 +1316,7 @@ void initSpecialAction(CustomFunctionData& line, unsigned action)
   line.func = action;
   CFN_RESET(&line);
   line.repeat = 0;
-  if (action == FUNC_LOGS) line.all.val = SD_LOGS_PERIOD_DEFAULT;
+  if (action == FUNC_LOGS) line.all.val = SpecialLogDefault;
   else if (action == FUNC_SET_SCREEN) line.all.val = 1;
   else if (action == FUNC_SET_TIMER) {
     for (unsigned i = 0; i < TIMERS; ++i)
@@ -2408,8 +2411,8 @@ void bluetoothPrepareRioBrowse()
                                            rowAvailable(browse.page, browse.next))) ++browse.next;
     if (browse.count < RowsPerRead && browse.next < end) {
       if (specialFileChoices) {
-        row.number((specialFiles.generation << 4) | browse.next);
-        row.add(specialFiles.names[browse.next++], LEN_FUNCTION_NAME);
+        browse.row.number((specialFiles.generation << 4) | browse.next);
+        browse.row.add(specialFiles.names[browse.next++], LEN_FUNCTION_NAME);
       } else if (specialChoices) fillSpecialChoice(browse.row, specialKind, browse.next++);
       else if (logicalChoices) fillLogicalChoice(browse.row, logicalKind, browse.next++);
       else if (sensorChoices) fillSensorChoice(browse.row, sensorKind, browse.next++);

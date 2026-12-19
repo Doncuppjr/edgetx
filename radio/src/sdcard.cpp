@@ -82,7 +82,7 @@ bool isFileAvailable(const char * path, bool exclDir)
   @param match Optional container to hold the matched file extension (wide enough to hold LEN_FILE_EXTENSION_MAX + 1).
   @retval true if a file was found, false otherwise.
 */
-bool isFilePatternAvailable(const char * path, const char * file, const char * pattern = nullptr, bool exclDir = true, char * match = nullptr)
+bool isFilePatternAvailable(const char * path, const char * file, const char * pattern, bool exclDir, char * match)
 {
   uint8_t fplen;
   char fqfp[LEN_FILE_PATH_MAX + FF_MAX_LFN + 1] = "\0";
