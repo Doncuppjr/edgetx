@@ -1141,9 +1141,12 @@ void bluetoothPrepareRioModel()
   if (modelHeliEnabled()) settings[18] |= 0x02;
 #endif
 #if defined(FUNCTION_SWITCHES)
-  if (switchGetMaxSwitches()) settings[18] |= 0x04;
+  settings[18] |= 0x04;
 #endif
-  settings[18] |= 0x08;  // Model Setup: Other.
+  settings[18] |= 0x08 | 0x10;  // Model Setup: Other and Model Notes.
+#if defined(LUA_MODEL_SCRIPTS)
+  if (modelCustomScriptsEnabled()) settings[18] |= 0x20;
+#endif
   settings[19] = (modelCurvesEnabled() ? 1 : 0) | (modelLSEnabled() ? 2 : 0) |
                  (modelSFEnabled() ? 4 : 0) | (modelFMEnabled() ? 8 : 0);
 #if defined(GVARS)

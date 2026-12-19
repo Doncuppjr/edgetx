@@ -28,17 +28,21 @@
 #include "tasks/mixer_task.h"
 #include "rio_model_files.h"
 #include "switches.h"
+#if defined(LUA_MODEL_SCRIPTS)
+#include "lua/lua_api.h"
+#endif
 #if defined(USBJ_EX)
 #include "usb_joystick.h"
 #endif
 #if defined(GUI) && defined(COLORLCD)
 #include "gui/colorlcd/menus.h"
 #include "view_main.h"
+#include "view_text.h"
 #endif
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage, RfModules, TrainerPage, ModelMetadata, UsbJoystickPage, HeliPage, FunctionSwitchPage };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage, RfModules, TrainerPage, ModelMetadata, UsbJoystickPage, HeliPage, FunctionSwitchPage, ModelNotes, ModelScripts };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -124,9 +128,9 @@ enum SetupField : uint8_t {
   FeatureThemes, FeatureGlobalFunctions, FeatureTrainer,
   FeatureHeli, FeatureFlightModes, FeatureGlobalVariables, FeatureCurves,
   FeatureLogicalSwitches, FeatureSpecialFunctions, FeatureLuaScripts,
-  FeatureTelemetry, JitterFilter, CenterBeep
+  FeatureTelemetry, JitterFilter, CenterBeep, ResetTrims
 };
-static_assert(CenterBeep < 32);
+static_assert(ResetTrims < 32);
 enum SetupKind : uint8_t { SetupChoice, SetupSource, SetupNumber, SetupReadOnly, SetupAction };
 constexpr uint8_t TimerEditMarker = 0x50;
 constexpr unsigned TimerNameParts = (LEN_TIMER_NAME + 1) / 2;
@@ -1814,6 +1818,9 @@ bool setupSetting(unsigned field, unsigned index, SetupSetting& spec)
 {
   if (index && field != SwitchWarning && field != PotWarning && field != CenterBeep) return false;
   switch (field) {
+    case ResetTrims:
+      spec = {"Reset trims", 0, 1, 1, SetupAction};
+      break;
     case JitterFilter:
       spec = {STR_JITTER_FILTER, g_model.jitterFilter, 0, 2, SetupChoice, STR_ADCFILTERVALUES};
       break;
@@ -1954,6 +1961,10 @@ uint8_t applySetupEdit(const uint8_t (&request)[7])
     case TrimIncrement: g_model.trimInc = value; break;
     case ExtendedTrims: g_model.extendedTrims = value; break;
     case TrimDisplay: g_model.displayTrims = value; break;
+    case ResetTrims:
+      for (auto& mode : g_model.flightModeData) memclear(&mode.trim, sizeof(mode.trim));
+      AUDIO_WARNING1();
+      break;
     case JitterFilter: g_model.jitterFilter = value; break;
     case CenterBeep:
       BFBIT_FLIP(g_model.beepANACenter, bfBit<BeepANACenter>(index));
@@ -1992,7 +2003,7 @@ unsigned setupPageEnd(unsigned first)
   if (first >= SetupOther) return SetupOther + 1 + MAX_ANALOG_INPUTS;
   if (first < SetupThrottle) return 3;
   if (first < SetupTrims) return SetupThrottle + 4;
-  if (first < SetupWarnings) return SetupTrims + 4;
+  if (first < SetupWarnings) return SetupTrims + 5;
   if (first < SetupTraceChoices) return SetupPots + MAX_POTS;
   if (first < SetupTrimChoices) return SetupTraceChoices + MIXSRC_LAST_CH + 1;
   return SetupTrimChoices + MIXSRC_LAST_TRIM + 1;
@@ -2008,6 +2019,7 @@ unsigned setupFieldAt(unsigned row, unsigned& index)
     return CenterBeep;
   }
   if (row < SetupTrims) return ThrottleReverse + row - SetupThrottle;
+  if (row == SetupTrims + 4) return ResetTrims;
   if (row < SetupWarnings) return TrimIncrement + row - SetupTrims;
   if (row < SetupSwitches) return DisplayChecklist + row - SetupWarnings;
   if (row < SetupPots - 1) {
@@ -2088,7 +2100,7 @@ static_assert(HeliSourceStart + MIXSRC_LAST_CH < 0x200);
 
 bool heliSourceAvailable(int source)
 {
-  return source >= 0 && source <= MIXSRC_LAST_CH && isSourceAvailable(source);
+  return source >= 0 && source <= MIXSRC_LAST_CH && source <= UINT8_MAX && isSourceAvailable(source);
 }
 
 SetupSetting heliSetting(unsigned field)
@@ -2425,6 +2437,294 @@ uint8_t applyFunctionSwitchEdit(const uint8_t (&request)[7])
     case FsOnLua: g_model.cfsSetOnColorLuaOverride(sw, value); break;
 #endif
     default: return Invalid;
+  }
+  storageDirty(EE_MODEL);
+  return Applied;
+}
+#endif
+
+#if defined(GUI) && defined(COLORLCD)
+constexpr uint16_t ModelNotesRoute = 0x8800, ModelNotesMask = 0xf800;
+constexpr unsigned NotesChunk = 88;
+struct ModelNotesBatch {
+  char filename[LEN_MODEL_NAME + sizeof(TEXT_EXT) + LEN_MODEL_FILENAME] = {};
+  uint8_t data[NotesChunk * RowsPerRead];
+  unsigned length = 0;
+  unsigned first = 0;
+  unsigned end = 0;
+  bool more = false;
+};
+ModelNotesBatch notesBatch;
+
+bool loadModelNotes(unsigned first)
+{
+  auto& batch = notesBatch;
+  batch = {};
+  batch.first = batch.end = first;
+  if (!sdMounted() || usbPluggedInStorageMode()) return false;
+  const auto name = getModelNotesFile();
+  if (name.empty()) return true;
+  if (name.size() >= sizeof(batch.filename) || name.find('/') != std::string::npos ||
+      name.find('\\') != std::string::npos) return false;
+  memcpy(batch.filename, name.data(), name.size());
+  const auto path = std::string(MODELS_PATH) + PATH_SEPARATOR + name;
+  FIL file;
+  auto result = f_open(&file, path.c_str(), FA_READ);
+  if (result != FR_OK) return false;
+  result = f_lseek(&file, first * NotesChunk);
+  UINT count = 0;
+  if (result == FR_OK) result = f_read(&file, batch.data, sizeof(batch.data), &count);
+  batch.more = f_tell(&file) < f_size(&file);
+  const auto closed = f_close(&file);
+  if (result != FR_OK || closed != FR_OK) return false;
+  batch.length = count;
+  batch.end = first + (count + NotesChunk - 1) / NotesChunk;
+  return batch.end <= 0x800;
+}
+
+void fillModelNotesRow(Row& row, unsigned cursor)
+{
+  const unsigned start = (cursor - notesBatch.first) * NotesChunk;
+  const unsigned length = std::min(NotesChunk, notesBatch.length - start);
+  constexpr char digits[] = "0123456789abcdef";
+  char encoded[NotesChunk * 2 + 1];
+  for (unsigned i = 0; i < length; ++i) {
+    const auto byte = notesBatch.data[start + i];
+    encoded[2 * i] = digits[byte >> 4];
+    encoded[2 * i + 1] = digits[byte & 15];
+  }
+  encoded[length * 2] = 0;
+  row.add(notesBatch.filename, sizeof(notesBatch.filename));
+  row.add(encoded, length * 2);
+}
+#endif
+
+#if defined(LUA_MODEL_SCRIPTS)
+constexpr uint16_t ScriptRoute = 0x0100, ScriptSourceRoute = 0x9000;
+constexpr uint16_t ScriptSourceCursor = 0x400;
+constexpr unsigned ScriptDetails = 0x10, ScriptStride = 16, ScriptFiles = 0x100;
+constexpr uint8_t ScriptEditMarker = 0x38, ScriptNameMarker = 0x39;
+enum ScriptField : unsigned {
+  ScriptSelect, ScriptFile, ScriptName, ScriptDelete,
+  ScriptFirstInput, ScriptFirstOutput = ScriptFirstInput + MAX_SCRIPT_INPUTS
+};
+static_assert(MAX_SCRIPTS <= 16 && LEN_SCRIPT_NAME % 2 == 0 &&
+              ScriptFirstOutput + MAX_SCRIPT_OUTPUTS <= ScriptStride + 1);
+SpecialFilePage scriptFiles;
+int scriptFocus = -1;
+
+uint16_t scriptRevision(unsigned slot)
+{
+  return rowRevision(g_model.scriptsData[slot], slot ^ ScriptEditMarker);
+}
+
+void loadScriptFiles(unsigned start)
+{
+  auto& files = scriptFiles;
+  files.count = 0;
+  files.more = false;
+  files.next = start;
+  files.generation = (files.generation + 1) & 0x7ff;
+  if (!sdMounted() || usbPluggedInStorageMode()) return;
+  if (start == 0) {
+    files.names[files.count++][0] = 0;
+    files.next = 1;
+  }
+  DIR dir;
+  if (f_opendir(&dir, SCRIPTS_MIXES_PATH) != FR_OK) return;
+  FILINFO info;
+  unsigned index = 1;
+  while (f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
+    char name[LEN_FUNCTION_NAME + 1];
+    if (!specialFileName(info, SCRIPTS_EXT, name) || strlen(name) > LEN_SCRIPT_FILENAME) continue;
+    if (index++ < start) continue;
+    if (files.count == RowsPerRead) {
+      files.more = files.next < 0x300;
+      break;
+    }
+    strcpy(files.names[files.count++], name);
+    ++files.next;
+  }
+  f_closedir(&dir);
+}
+
+bool scriptSourceAvailable(int source)
+{
+  return source >= 0 && source <= MIXSRC_LAST_TELEM && isSourceAvailable(source);
+}
+
+bool scriptSetting(unsigned slot, unsigned field, SetupSetting& spec)
+{
+  if (slot >= MAX_SCRIPTS || !modelCustomScriptsEnabled()) return false;
+  const auto& config = g_model.scriptsData[slot];
+  const auto& io = scriptInputsOutputs[slot];
+  switch (field) {
+    case ScriptSelect: spec = {"Lua", 0, 0, 0, SetupAction}; return true;
+    case ScriptFile: spec = {"Script", 0, 0, 0, SetupSource}; return true;
+    case ScriptName: spec = {"Name", 0, 0, LEN_SCRIPT_NAME, SetupAction}; return true;
+    case ScriptDelete:
+      spec = {"Delete script", 0, 0, 1, SetupAction};
+      return config.file[0] || config.name[0];
+    default: break;
+  }
+  if (!config.file[0] || luaState != INTERPRETER_RUNNING) return false;
+  if (field >= ScriptFirstOutput) {
+    const unsigned i = field - ScriptFirstOutput;
+    if (i >= MAX_SCRIPT_OUTPUTS || i >= io.outputsCount) return false;
+    spec = {io.outputs[i].name ? io.outputs[i].name : "Output",
+            calcRESXto1000(io.outputs[i].value), 0, 0, SetupReadOnly};
+  } else {
+    const unsigned i = field - ScriptFirstInput;
+    if (i >= MAX_SCRIPT_INPUTS || i >= io.inputsCount) return false;
+    const auto& input = io.inputs[i];
+    const auto label = input.name ? input.name : "Input";
+    if (input.type == INPUT_TYPE_SOURCE) {
+      spec = {label, config.inputs[i].source, 0, MIXSRC_LAST_TELEM, SetupSource};
+    } else {
+      spec = {label, config.inputs[i].value + input.def, input.min, input.max, SetupNumber};
+    }
+  }
+  return true;
+}
+
+unsigned scriptPageEnd(unsigned first)
+{
+  if (first < ScriptDetails) return MAX_SCRIPTS;
+  if (first < ScriptFiles) return ScriptDetails + ((first - ScriptDetails) / ScriptStride + 1) * ScriptStride;
+  if (first < ScriptSourceCursor) return first + scriptFiles.count;
+  return ScriptSourceCursor + MIXSRC_LAST_TELEM + 1;
+}
+
+bool scriptRowAvailable(unsigned cursor)
+{
+  if (cursor >= ScriptSourceCursor) return scriptSourceAvailable(cursor - ScriptSourceCursor);
+  if (cursor >= ScriptFiles) return true;
+  const unsigned slot = cursor < ScriptDetails ? cursor : (cursor - ScriptDetails) / ScriptStride;
+  const unsigned field = cursor < ScriptDetails ? ScriptSelect : ScriptFile + (cursor - ScriptDetails) % ScriptStride;
+  SetupSetting spec{};
+  return scriptSetting(slot, field, spec);
+}
+
+const char* scriptStatus(unsigned slot)
+{
+  for (unsigned i = 0; i < luaScriptsCount && i < MAX_SCRIPTS; ++i) {
+    const auto& runtime = scriptInternalData[i];
+    if (runtime.reference != SCRIPT_MIX_FIRST + slot) continue;
+    switch (runtime.state) {
+      case SCRIPT_OK: return "Running";
+      case SCRIPT_NOFILE: return "File missing";
+      case SCRIPT_SYNTAX_ERROR: return "Script error";
+      case SCRIPT_PANIC: return "Interpreter error";
+    }
+  }
+  return "Waiting for Lua";
+}
+
+void fillModelScriptRow(Row& row, unsigned cursor, unsigned first)
+{
+  if (cursor >= ScriptSourceCursor) {
+    const auto source = cursor - ScriptSourceCursor;
+    row.number(source);
+    row.add(getSourceString(source));
+    return;
+  }
+  if (cursor >= ScriptFiles) {
+    const auto entry = cursor - first;
+    row.number((scriptFiles.generation << 4) | entry);
+    row.add(scriptFiles.names[entry][0] ? scriptFiles.names[entry] : "---");
+    return;
+  }
+  const unsigned slot = cursor < ScriptDetails ? cursor : (cursor - ScriptDetails) / ScriptStride;
+  const unsigned field = cursor < ScriptDetails ? ScriptSelect : ScriptFile + (cursor - ScriptDetails) % ScriptStride;
+  SetupSetting spec{};
+  if (!scriptSetting(slot, field, spec)) return;
+  const auto& config = g_model.scriptsData[slot];
+  row.number(field);
+  row.number(slot);
+  row.number(scriptRevision(slot));
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.signedNumber(spec.value);
+  row.add(spec.label);
+  row.number(spec.kind);
+  row.signedNumber(spec.min);
+  row.signedNumber(spec.max);
+  row.number(spec.mask);
+  if (field == ScriptSelect || field == ScriptName) row.add(config.name, LEN_SCRIPT_NAME);
+  if (field == ScriptSelect || field == ScriptFile) {
+    row.add(config.file[0] ? config.file : "---", LEN_SCRIPT_FILENAME);
+    if (field == ScriptSelect) row.add(config.file[0] ? scriptStatus(slot) : "Empty");
+  } else if (spec.kind == SetupSource) {
+    row.add(scriptSourceAvailable(spec.value) ? getSourceString(spec.value) : "Unavailable");
+  }
+}
+
+uint8_t applyModelScriptEdit(const uint8_t (&request)[7])
+{
+  const unsigned slot = request[2] >> 4, field = request[2] & 15;
+  const uint16_t raw = request[3] | uint16_t(request[4]) << 8;
+  const uint16_t revision = request[5] | uint16_t(request[6]) << 8;
+  MixerExclusion lock;
+  if (modelMayBeLive()) return Live;
+  if (slot >= MAX_SCRIPTS || !modelCustomScriptsEnabled()) return Invalid;
+  if (revision != scriptRevision(slot)) return Stale;
+  auto& config = g_model.scriptsData[slot];
+  auto& io = scriptInputsOutputs[slot];
+  if (request[1] == ScriptNameMarker) {
+    constexpr unsigned Parts = LEN_SCRIPT_NAME / 2;
+    static struct {
+      uint32_t model;
+      unsigned slot;
+      unsigned part;
+      uint16_t revision;
+      tmr10ms_t started;
+      char name[LEN_SCRIPT_NAME];
+    } staged{};
+    const auto now = get_tmr10ms();
+    if (!field) staged = {activeModelId(), slot, 0, revision, now, {}};
+    if (field >= Parts || field != staged.part || slot != staged.slot || revision != staged.revision ||
+        staged.model != activeModelId() || tmr10ms_t(now - staged.started) > 1000) return Stale;
+    for (unsigned i = 0; i < 2; ++i) {
+      const uint8_t c = raw >> (8 * i);
+      if (c && (c < 32 || c > 126)) { staged = {}; return Invalid; }
+      staged.name[2 * field + i] = c;
+    }
+    if (++staged.part < Parts) return Applied;
+    bool ended = false;
+    for (const char c : staged.name) {
+      if (!c) ended = true;
+      else if (ended) { staged = {}; return Invalid; }
+    }
+    memcpy(config.name, staged.name, LEN_SCRIPT_NAME);
+    staged = {};
+  } else if (field == ScriptFile || field == ScriptDelete) {
+    const char* name = "";
+    if (field == ScriptFile) {
+      const unsigned entry = raw & 15;
+      if (scriptFocus != int(slot) || raw >> 4 != scriptFiles.generation ||
+          entry >= scriptFiles.count) return Stale;
+      name = scriptFiles.names[entry];
+      if (strncmp(config.file, name, LEN_SCRIPT_FILENAME) == 0) return Applied;
+    } else if (raw != 1) {
+      return Invalid;
+    }
+    clearStruct(config);
+    clearStruct(io);
+    memcpy(config.file, name, strlen(name));
+    LUA_LOAD_MODEL_SCRIPT(slot);
+  } else {
+    SetupSetting spec{};
+    const int value = int16_t(raw);
+    if (field < ScriptFirstInput || field >= ScriptFirstOutput || !scriptSetting(slot, field, spec) ||
+        value < spec.min || value > spec.max) return Invalid;
+    const auto input = field - ScriptFirstInput;
+    if (spec.kind == SetupSource) {
+      if (!scriptSourceAvailable(value)) return Invalid;
+      config.inputs[input].source = value;
+    } else {
+      const int delta = value - io.inputs[field - ScriptFirstInput].def;
+      if (delta < INT16_MIN || delta > INT16_MAX) return Invalid;
+      config.inputs[input].value = delta;
+    }
   }
   storageDirty(EE_MODEL);
   return Applied;
@@ -3253,6 +3553,10 @@ uint8_t applyJoystickEdit(const uint8_t (&request)[7])
 
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
+#if defined(LUA_MODEL_SCRIPTS)
+  if (request[0] == 0xff && (request[1] == ScriptEditMarker || request[1] == ScriptNameMarker))
+    return applyModelScriptEdit(request);
+#endif
 #if defined(FUNCTION_SWITCHES)
   if (request[0] == 0xff && (request[1] == FunctionSwitchEditMarker || request[1] == FunctionSwitchNameMarker))
     return applyFunctionSwitchEdit(request);
@@ -3361,6 +3665,10 @@ uint8_t applyAndSaveEdit(const uint8_t (&request)[7])
     return storageDirtyMsk & (EE_MODEL | EE_LABELS) ? SaveFailed : Applied;
   }
 #endif
+#if defined(LUA_MODEL_SCRIPTS)
+  if (request[0] == 0xff && request[1] == ScriptNameMarker &&
+      (request[2] & 0x0f) + 1 < LEN_SCRIPT_NAME / 2) return result;
+#endif
   if (result != Applied || !(storageDirtyMsk & EE_MODEL)) return result;
   const int flightField = request[2] & 0x3f;
   if (request[0] == 0xff && (request[1] & 0xf0) == FlightEditMarker &&
@@ -3450,6 +3758,12 @@ bool rowAvailable(uint8_t page, uint16_t index)
       SetupSetting spec{};
       return fsSetting(field, slot, spec);
     }
+#endif
+#if defined(GUI) && defined(COLORLCD)
+    case ModelNotes: return index >= notesBatch.first && index < notesBatch.end;
+#endif
+#if defined(LUA_MODEL_SCRIPTS)
+    case ModelScripts: return scriptRowAvailable(index);
 #endif
     case ModelSetupPage: return setupRowAvailable(index);
     case RfModules: return rfRowAvailable(index);
@@ -4199,6 +4513,11 @@ void fillRow(Row& row, uint8_t page, uint16_t index)
       fillFunctionSwitchRow(row, index);
       break;
 #endif
+#if defined(GUI) && defined(COLORLCD)
+    case ModelNotes:
+      fillModelNotesRow(row, index);
+      break;
+#endif
     case ModelSetupPage:
       fillSetupRow(row, index);
       break;
@@ -4373,6 +4692,25 @@ void bluetoothPrepareRioBrowse()
     if (browse.page == Telemetry && (browse.next & FunctionSwitchRouteMask) == FunctionSwitchRoute) {
       browse.page = FunctionSwitchPage;
       browse.next &= ~FunctionSwitchRouteMask;
+    } else
+#endif
+#if defined(GUI) && defined(COLORLCD)
+    if (browse.page == Telemetry && (browse.next & ModelNotesMask) == ModelNotesRoute) {
+      browse.page = ModelNotes;
+      browse.next &= ~ModelNotesMask;
+      if (!loadModelNotes(browse.next)) browse.status = 2;
+    } else
+#endif
+#if defined(LUA_MODEL_SCRIPTS)
+    if (browse.page == Telemetry && (browse.next & 0xff00) == ScriptRoute) {
+      browse.page = ModelScripts;
+      browse.next &= 0xff;
+      if (browse.next >= ScriptDetails) scriptFocus = (browse.next - ScriptDetails) / ScriptStride;
+    } else if (browse.page == Telemetry && (browse.next & 0xf800) == ScriptSourceRoute) {
+      browse.page = ModelScripts;
+      browse.next &= 0x07ff;
+      if (browse.next < ScriptSourceCursor && browse.next >= ScriptFiles)
+        loadScriptFiles(browse.next - ScriptFiles);
     } else
 #endif
     if (browse.page == Telemetry && (browse.next & SpecialBrowseRoute) == SpecialBrowseRoute) {
@@ -4596,6 +4934,12 @@ void bluetoothPrepareRioBrowse()
 #if defined(FUNCTION_SWITCHES)
                        browse.page == FunctionSwitchPage ? fsPageEnd(browse.first) :
 #endif
+#if defined(GUI) && defined(COLORLCD)
+                       browse.page == ModelNotes ? notesBatch.end :
+#endif
+#if defined(LUA_MODEL_SCRIPTS)
+                       browse.page == ModelScripts ? scriptPageEnd(browse.first) :
+#endif
                        browse.page == ModelSetupPage ? setupPageEnd(browse.first) :
                        browse.page == RfModules ? rfPageEnd(browse.first) :
                        browse.page == TrainerPage ? trainerPageEnd(browse.first) :
@@ -4633,6 +4977,9 @@ void bluetoothPrepareRioBrowse()
         browse.row.add(switches ? getCurveString(value) : STR_VCURVEFUNC[value]);
         ++browse.next;
       } else if (choices) fillMixChoice(browse.row, switches, browse.next++);
+#if defined(LUA_MODEL_SCRIPTS)
+      else if (browse.page == ModelScripts) fillModelScriptRow(browse.row, browse.next++, browse.first);
+#endif
       else fillRow(browse.row, browse.page, browse.next++);
       browse.position = 0;
     }
@@ -4655,8 +5002,16 @@ void bluetoothPrepareRioBrowse()
                                          sensorChoices ? browse.sensorQuery & 0xff00 :
                                          choices ? browse.mixQuery & (~ChoiceIndexMask |
                                              ((inputChoices || linkedSource) ? TelemetrySourceChoices | LinkedSourceChoices : 0)) : 0);
+    bool more = imageChoices ? imageMore : specialFileChoices ? specialFiles.more : browse.next < end;
+#if defined(LUA_MODEL_SCRIPTS)
+    if (browse.page == ModelScripts && browse.first >= ScriptFiles && browse.first < ScriptSourceCursor)
+      more = scriptFiles.more;
+#endif
+#if defined(GUI) && defined(COLORLCD)
+    if (browse.page == ModelNotes) more = notesBatch.more && next <= 0x7ff;
+#endif
     const uint8_t packet[20] = {1, 9, browse.token, browse.page, browse.count,
-                                uint8_t(!browse.status && (imageChoices ? imageMore : specialFileChoices ? specialFiles.more : browse.next < end)),
+                                uint8_t(!browse.status && more),
                                 uint8_t(next), uint8_t(next >> 8), browse.status};
     if (bluetoothQueueRioBrowse(packet)) {
       if (!browse.status && browse.page == Telemetry && browse.first < SensorChoiceQuery) {

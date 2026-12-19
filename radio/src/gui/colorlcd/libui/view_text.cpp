@@ -458,9 +458,9 @@ static bool checkNotesFile(std::string modelNotesName)
   return isFileAvailable(fullPath.c_str());
 }
 
-static std::string getModelNotesFile()
+std::string getModelNotesFile()
 {
-  std::string modelNotesName(g_model.header.name);
+  std::string modelNotesName(g_model.header.name, strnlen(g_model.header.name, sizeof(g_model.header.name)));
   modelNotesName.append(TEXT_EXT);
 
   if (checkNotesFile(modelNotesName))
