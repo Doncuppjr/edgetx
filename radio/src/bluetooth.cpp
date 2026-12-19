@@ -1123,6 +1123,10 @@ void bluetoothPrepareRioModel()
   settings[4] = g_model.trainerData.mode;
   settings[5] = g_eeGeneral.stickMode + 1;
   settings[14] = getFlightMode();
+#if defined(GUI) && defined(COLORLCD)
+  settings[15] = MAX_INPUTS;
+  settings[16] = MAX_OUTPUT_CHANNELS;
+#endif
   const auto putModule = [&settings](unsigned offset, uint8_t index) {
     const auto& module = g_model.moduleData[index];
     settings[offset] = module.type;
