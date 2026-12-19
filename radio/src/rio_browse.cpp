@@ -239,7 +239,7 @@ bool inputChoiceAvailable(uint16_t id, bool switches)
 bool inputTrimAvailable(const ExpoData& line, int8_t trim)
 {
   if (trim == TRIM_ON) return abs(line.srcRaw) <= MIXSRC_LAST_STICK;
-  return trim <= TRIM_OFF && trim > TRIM_OFF - keysGetMaxTrims();
+  return trim == TRIM_OFF || (trim < TRIM_ON && trim >= -int(keysGetMaxTrims()));
 }
 
 bool setInputField(ExpoData& line, InputField field, uint16_t value)
@@ -887,7 +887,7 @@ void fillInputSpec(Row& row, uint8_t index)
   row.number(mixFlightModeMask());
   row.number(line.flightModes & mixFlightModeMask());
   for (unsigned side = 1; side <= 3; ++side) row.add(STR_VCURVEFUNC[4 - side]);
-  for (int trim = TRIM_OFF - keysGetMaxTrims() + 1; trim <= TRIM_ON; ++trim) {
+  for (int trim = -int(keysGetMaxTrims()); trim <= TRIM_OFF; ++trim) {
     if (!inputTrimAvailable(line, trim)) continue;
     row.signedNumber(trim);
     row.add(getTrimSourceLabel(abs(line.srcRaw), trim));
