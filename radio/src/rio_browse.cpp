@@ -36,6 +36,9 @@ constexpr uint16_t InvertedChoice = 0x8000;
 constexpr uint8_t MixFieldEdit = 0x40;
 constexpr uint8_t OutputFieldEdit = 0xc0;
 constexpr uint8_t SensorFieldEdit = 0x20;
+// Keep the existing Anchor request envelope. Regular telemetry cursors
+// use byte-sized indices and the high bits for sensor details and choices.
+constexpr uint16_t CurveBrowseRoute = 0x2000;
 constexpr uint8_t CurveEditMarker = 0xc0;
 constexpr uint8_t CurveEditMask = 0x1f;
 constexpr uint8_t CurvePointX = 0x20;
@@ -1494,6 +1497,10 @@ void bluetoothPrepareRioBrowse()
     browse.token = request;
     browse.page = request >> 8;
     browse.next = request >> 16;
+    if (browse.page == Telemetry && (browse.next & CurveBrowseRoute)) {
+      browse.page = Curves;
+      browse.next &= ~CurveBrowseRoute;
+    }
     browse.started = now;
     memcpy(browse.activeFile, g_eeGeneral.currModelFilename, sizeof(browse.activeFile));
     browse.first = browse.next;

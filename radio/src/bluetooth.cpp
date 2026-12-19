@@ -183,7 +183,7 @@ static bool receiveRioBrowseRequest(const uint8_t* line, unsigned length)
     }
     return true;
   }
-  if (((request >> 8) & 0xff) <= 6)
+  if (((request >> 8) & 0xff) <= 5)
     rioBrowseRequest.store(request | 0x8000u, std::memory_order_release);
   return true;
 }
