@@ -24,7 +24,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -39,6 +39,23 @@ constexpr uint8_t SensorFieldEdit = 0x20;
 // Keep the existing Anchor request envelope. Regular telemetry cursors
 // use byte-sized indices and the high bits for sensor details and choices.
 constexpr uint16_t CurveBrowseRoute = 0x2000;
+constexpr uint16_t LogicalBrowseRoute = 0x1000;
+constexpr uint16_t LogicalChoiceQuery = 0x4000;
+constexpr uint16_t LogicalChoiceIndex = 0x03ff;
+constexpr uint8_t LogicalEdit = 0xa0;
+constexpr uint32_t LogicalRevisionMask = 0x7ffffu;
+static_assert(MAX_LOGICAL_SWITCHES <= 64);
+
+enum LogicalField : uint8_t {
+  LogicalFunction = 1, LogicalV1, LogicalV2, LogicalV3, LogicalAnd,
+  LogicalDuration, LogicalDelay, LogicalPersistent
+};
+enum LogicalKind : uint8_t { LogicalSource = 1, LogicalSwitch, LogicalNumber, LogicalTime, LogicalEdgeEnd, LogicalToggle };
+enum LogicalChoices : uint8_t { LogicalFunctions, LogicalSources, LogicalSwitchesPositive, LogicalSwitchesNegative };
+
+bool logicalLive = false;
+uint32_t logicalLiveModel = 0;
+tmr10ms_t logicalLiveSent = 0;
 constexpr uint8_t CurveEditMarker = 0xc0;
 constexpr uint8_t CurveEditMask = 0x1f;
 constexpr uint8_t CurvePointX = 0x20;
@@ -130,6 +147,7 @@ struct Browse {
   Row row;
   uint16_t mixQuery = 0;
   uint16_t sensorQuery = 0;
+  uint16_t logicalQuery = 0;
   uint16_t first = 0;
 };
 
@@ -828,9 +846,6 @@ uint8_t applySensorFieldEdit(const uint8_t (&request)[7])
   return Applied;
 }
 
-#if defined(GUI) && defined(COLORLCD)
-enum LineCommand : uint8_t { AddLine, DuplicateLine, MoveEarlier, MoveLater, DeleteLine };
-
 uint32_t activeModelId()
 {
   uint32_t hash = 2166136261u;
@@ -838,6 +853,9 @@ uint32_t activeModelId()
     hash = (hash ^ uint8_t(*ch)) * 16777619u;
   return hash;
 }
+
+#if defined(GUI) && defined(COLORLCD)
+enum LineCommand : uint8_t { AddLine, DuplicateLine, MoveEarlier, MoveLater, DeleteLine };
 
 uint8_t applyLineCommand(const uint8_t (&request)[7])
 {
@@ -957,8 +975,168 @@ uint8_t applyCurveEdit(const uint8_t (&request)[7])
   }
 }
 
+uint32_t logicalRevision(const LogicalSwitchData& line, unsigned index)
+{
+  auto copy = line;
+  copy.lsState = 0;  // Runtime sticky state is not a configuration change.
+  return rowRevision(copy, index) & LogicalRevisionMask;
+}
+
+bool logicalSwitchAvailable(int value)
+{
+  return value >= SWSRC_FIRST_IN_LOGICAL_SWITCHES && value <= SWSRC_LAST_IN_LOGICAL_SWITCHES &&
+         isSwitchAvailableInLogicalSwitches(value);
+}
+
+struct LogicalDescriptor {
+  LogicalKind kind;
+  int value;
+  int minimum;
+  int maximum;
+  unsigned decimals;
+};
+
+bool logicalFieldDescriptor(LogicalSwitchData line, LogicalField field, LogicalDescriptor& out)
+{
+  if (line.func == LS_FUNC_NONE || line.func > LS_FUNC_MAX) return false;
+  const auto family = lswFamily(line.func);
+  const bool boolean = family == LS_FAMILY_BOOL || family == LS_FAMILY_STICKY;
+  const auto source = [](int value) { return LogicalDescriptor{LogicalSource, value, 0, 0, 0}; };
+  const auto sw = [](int value) { return LogicalDescriptor{LogicalSwitch, value, 0, 0, 0}; };
+  const auto timer = [](int value, int first, int last) {
+    return LogicalDescriptor{LogicalTime, lswTimerValue(value), lswTimerValue(first), lswTimerValue(last), 1};
+  };
+  switch (field) {
+    case LogicalV1:
+      if (boolean || family == LS_FAMILY_EDGE) out = sw(line.v1);
+      else if (family == LS_FAMILY_TIMER) out = timer(line.v1, -128, 122);
+      else out = source(line.v1);
+      return true;
+    case LogicalV2:
+      if (boolean) out = sw(line.v2);
+      else if (family == LS_FAMILY_EDGE) out = timer(line.v2, -129, 122);
+      else if (family == LS_FAMILY_TIMER) out = timer(line.v2, -128, 122);
+      else if (family == LS_FAMILY_COMP) out = source(line.v2);
+      else {
+        int16_t minimum = 0, maximum = 0;
+        LcdFlags flags = 0;
+        const int value = line.v2;
+        validateLSV2Range(&line, minimum, maximum, &flags);
+        unsigned decimals = (flags & PREC2) == PREC2 ? 2 : (flags & PREC1) ? 1 : 0;
+        const int input = abs(line.v1);
+        if (input >= MIXSRC_FIRST_TELEM && input <= MIXSRC_LAST_TELEM)
+          decimals = g_model.telemetrySensors[(input - MIXSRC_FIRST_TELEM) / 3].prec;
+        out = {LogicalNumber, value, minimum, maximum, decimals};
+      }
+      return true;
+    case LogicalV3:
+      if (family != LS_FAMILY_EDGE) return false;
+      out = {LogicalEdgeEnd, line.v3 <= 0 ? line.v3 : lswTimerValue(line.v2 + line.v3),
+             lswTimerValue(line.v2 + 1), lswTimerValue(222), 1};
+      return true;
+    case LogicalAnd: out = sw(line.andsw); return true;
+    case LogicalDuration: out = {LogicalTime, line.duration, 0, MAX_LS_DURATION, 1}; return true;
+    case LogicalDelay:
+      if (family == LS_FAMILY_EDGE) return false;
+      out = {LogicalTime, line.delay, 0, MAX_LS_DELAY, 1};
+      return true;
+    case LogicalPersistent:
+      if (family != LS_FAMILY_STICKY) return false;
+      out = {LogicalToggle, int(line.lsPersist), 0, 1, 0};
+      return true;
+    default: return false;
+  }
+}
+
+int logicalTimerRaw(int ticks, int start, int end)
+{
+  // Match the radio's discrete 0.1 s, 0.5 s and 1 s time steps.
+  for (int raw = start; raw <= end; ++raw)
+    if (lswTimerValue(raw) >= ticks) {
+      if (raw > start && ticks - lswTimerValue(raw - 1) < lswTimerValue(raw) - ticks)
+        return raw - 1;
+      return raw;
+    }
+  return end;
+}
+
+bool setLogicalField(LogicalSwitchData& line, LogicalField field, int value)
+{
+  if (field == LogicalFunction) {
+    if (value < 0 || value > LS_FUNC_MAX) return false;
+    if (line.func != value) {
+      line.func = value;
+      line.v1 = 0;
+      line.v2 = value == LS_FUNC_EDGE ? -129 : 0;
+      line.v3 = 0;
+      line.lsState = 0;
+    }
+    return true;
+  }
+  LogicalDescriptor descriptor{};
+  if (!logicalFieldDescriptor(line, field, descriptor)) return false;
+  if (descriptor.kind == LogicalSource) {
+    if (abs(value) > INPUTSRC_LAST || !isSourceAvailable(value)) return false;
+  } else if (descriptor.kind == LogicalSwitch) {
+    if (!logicalSwitchAvailable(value)) return false;
+  } else if (!(field == LogicalV3 && (value == -1 || value == 0)) &&
+             (value < descriptor.minimum || value > descriptor.maximum)) return false;
+
+  const auto family = lswFamily(line.func);
+  switch (field) {
+    case LogicalV1:
+      if (family == LS_FAMILY_TIMER) value = logicalTimerRaw(value, -128, 122);
+      if (value < -512 || value > 511) return false;
+      line.v1 = value;
+      if (family == LS_FAMILY_OFS || family == LS_FAMILY_DIFF) {
+        int16_t minimum, maximum;
+        validateLSV2Range(&line, minimum, maximum, nullptr);
+      }
+      return true;
+    case LogicalV2:
+      if (family == LS_FAMILY_TIMER || family == LS_FAMILY_EDGE) {
+        value = logicalTimerRaw(value, family == LS_FAMILY_EDGE ? -129 : -128, 122);
+        if (family == LS_FAMILY_EDGE && line.v3 > 222 - value) line.v3 = 222 - value;
+      }
+      line.v2 = value;
+      return true;
+    case LogicalV3:
+      line.v3 = value <= 0 ? value : logicalTimerRaw(value, line.v2 + 1, 222) - line.v2;
+      return true;
+    case LogicalAnd: line.andsw = value; return true;
+    case LogicalDuration: line.duration = value; return true;
+    case LogicalDelay: line.delay = value; return true;
+    case LogicalPersistent: line.lsPersist = value; return true;
+    default: return false;
+  }
+}
+
+uint8_t applyLogicalEdit(const uint8_t (&request)[7])
+{
+  const unsigned slot = (request[1] & 0x1f) | ((request[2] & 1u) << 5);
+  const auto field = LogicalField((request[2] >> 1) & 0xf);
+  const uint32_t revision = uint32_t(request[5]) | (uint32_t(request[6]) << 8) |
+                            (uint32_t(request[2] >> 5) << 16);
+  const int value = int16_t(uint16_t(request[3]) | uint16_t(request[4]) << 8);
+  MixerExclusion lock;
+  if (modelMayBeLive()) return Live;
+  if (!modelLSEnabled()) return Invalid;
+  if (slot >= MAX_LOGICAL_SWITCHES) return Stale;
+  auto& line = *lswAddress(slot);
+  if (revision != logicalRevision(line, slot)) return Stale;
+  auto updated = line;
+  if (!setLogicalField(updated, field, value)) return Invalid;
+  if (memcmp(&updated, &line, sizeof(line))) {
+    line = updated;
+    storageDirty(EE_MODEL);
+  }
+  return Applied;
+}
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
+  if (request[0] == 0xff && (request[1] & 0xe0) == LogicalEdit)
+    return applyLogicalEdit(request);
   if (request[0] == 0xff && (request[1] & ~CurveEditMask) == CurveEditMarker)
     return applyCurveEdit(request);
 #if defined(GUI) && defined(COLORLCD)
@@ -1072,6 +1250,7 @@ unsigned pageSize(uint8_t page)
     case Outputs: return MAX_OUTPUT_CHANNELS;
     case Telemetry: return MAX_TELEMETRY_SENSORS;
     case Curves: return modelCurvesEnabled() ? MAX_CURVES : 0;
+    case LogicalSwitches: return modelLSEnabled() ? MAX_LOGICAL_SWITCHES : 0;
     default: return 0;
   }
 }
@@ -1377,10 +1556,85 @@ void fillCurveSpec(Row& row, unsigned index)
   row.add(preview, sizeof(preview));
 }
 
+void fillLogicalSpec(Row& row, unsigned index)
+{
+  const auto& line = *lswAddress(index);
+  row.number(index);
+  row.number(logicalRevision(line, index));
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.number(line.func);
+  row.add(line.func <= LS_FUNC_MAX ? STR_VCSWFUNC[line.func] : "");
+  for (unsigned f = LogicalV1; f <= LogicalPersistent; ++f) {
+    const auto field = LogicalField(f);
+    LogicalDescriptor descriptor{};
+    if (!logicalFieldDescriptor(line, field, descriptor)) continue;
+    row.number(f);
+    row.number(descriptor.kind);
+    row.signedNumber(descriptor.value);
+    row.signedNumber(descriptor.minimum);
+    row.signedNumber(descriptor.maximum);
+    row.number(descriptor.decimals);
+    if (descriptor.kind == LogicalSource) row.add(getSourceString(descriptor.value));
+    else if (descriptor.kind == LogicalSwitch) row.add(getSwitchPositionName(descriptor.value));
+    else if (descriptor.kind == LogicalNumber) {
+      const int value = abs(line.v1) <= MIXSRC_LAST_CH ? calc100toRESX(descriptor.value) : descriptor.value;
+      row.add(getSourceCustomValueString(line.v1, value, 0));
+    } else row.add("");
+  }
+}
+
+unsigned logicalChoiceEnd(LogicalChoices kind)
+{
+  switch (kind) {
+    case LogicalFunctions: return LS_FUNC_COUNT;
+    case LogicalSources: return INPUTSRC_LAST + 1;
+    default: return SWSRC_LAST_IN_LOGICAL_SWITCHES + 1;
+  }
+}
+
+int logicalChoiceValue(LogicalChoices kind, unsigned index)
+{
+  return kind == LogicalSwitchesNegative ? -int(index) : int(index);
+}
+
+bool logicalChoiceAvailable(LogicalChoices kind, unsigned index)
+{
+  if (kind == LogicalFunctions) return true;
+  if (kind == LogicalSources) return isSourceAvailable(index);
+  return (kind != LogicalSwitchesNegative || index != 0) &&
+         logicalSwitchAvailable(logicalChoiceValue(kind, index));
+}
+
+void fillLogicalChoice(Row& row, LogicalChoices kind, unsigned index)
+{
+  const int value = logicalChoiceValue(kind, index);
+  row.signedNumber(value);
+  if (kind == LogicalFunctions) row.add(STR_VCSWFUNC[index]);
+  else if (kind == LogicalSources) row.add(getSourceString(value));
+  else row.add(getSwitchPositionName(value));
+}
+
+void prepareLogicalLive(tmr10ms_t now)
+{
+  if (!logicalLive || !modelLSEnabled() || activeModelId() != logicalLiveModel ||
+      tmr10ms_t(now - logicalLiveSent) < 20) return;
+  uint8_t packet[20] = {1, 17};
+  for (unsigned i = 0; i < 4; ++i) packet[2 + i] = logicalLiveModel >> (8 * i);
+  for (unsigned i = 0; i < MAX_LOGICAL_SWITCHES; ++i)
+    if (getSwitch(SWSRC_FIRST_LOGICAL_SWITCH + i)) packet[6 + i / 8] |= 1u << (i % 8);
+  if (bluetoothQueueRioLive(packet)) logicalLiveSent = now;
+}
+
 void fillRow(Row& row, uint8_t page, uint16_t index)
 {
   char text[64];
   switch (page) {
+    case LogicalSwitches: {
+      const auto& line = *lswAddress(index);
+      row.number(index);
+      row.add(line.func <= LS_FUNC_MAX ? STR_VCSWFUNC[line.func] : "");
+      break;
+    }
     case Curves: {
       const auto& curve = g_model.curves[index];
       row.number(index);
@@ -1500,7 +1754,12 @@ void bluetoothPrepareRioBrowse()
     if (browse.page == Telemetry && (browse.next & CurveBrowseRoute)) {
       browse.page = Curves;
       browse.next &= ~CurveBrowseRoute;
+    } else if (browse.page == Telemetry && (browse.next & LogicalBrowseRoute)) {
+      browse.page = LogicalSwitches;
+      browse.next &= ~LogicalBrowseRoute;
     }
+    logicalLive = browse.page == LogicalSwitches;
+    if (logicalLive) logicalLiveModel = activeModelId();
     browse.started = now;
     memcpy(browse.activeFile, g_eeGeneral.currModelFilename, sizeof(browse.activeFile));
     browse.first = browse.next;
@@ -1528,7 +1787,17 @@ void bluetoothPrepareRioBrowse()
       sensorFocus = -1;
       sensorLiveEnd = 0;
     }
-    if (browse.page == Curves && (browse.next & MixSpecOffset)) {
+    if (browse.page == LogicalSwitches && (browse.next & MixSpecOffset)) {
+      const unsigned slot = browse.next & ~MixSpecOffset;
+      previewSlot = -1;
+      if (slot < pageSize(LogicalSwitches)) fillLogicalSpec(browse.row, slot);
+      else browse.status = 1;
+      browse.next = pageSize(LogicalSwitches);
+    } else if (browse.page == LogicalSwitches && (browse.next & LogicalChoiceQuery)) {
+      previewSlot = -1;
+      browse.logicalQuery = browse.next;
+      browse.next &= LogicalChoiceIndex;
+    } else if (browse.page == Curves && (browse.next & MixSpecOffset)) {
       const unsigned index = browse.next & ~MixSpecOffset;
       previewSlot = -1;
       if (index < pageSize(Curves) && validCurve(index)) fillCurveSpec(browse.row, index);
@@ -1577,6 +1846,7 @@ void bluetoothPrepareRioBrowse()
   }
   prepareSensorLive(now);
   if (!browse.page) {
+    prepareLogicalLive(now);
     prepareChannelPreview(now);
     return;
   }
@@ -1599,18 +1869,22 @@ void bluetoothPrepareRioBrowse()
   const bool inputChoices = browse.page == Inputs;
   const bool linkedSource = choices && !switches && (browse.mixQuery & LinkedSourceChoices);
   const auto sensorKind = SensorChoices((browse.sensorQuery >> 8) & 7);
-  const unsigned end = sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)
+  const bool logicalChoices = browse.logicalQuery != 0;
+  const auto logicalKind = LogicalChoices((browse.logicalQuery >> 10) & 3);
+  const unsigned end = logicalChoices ? logicalChoiceEnd(logicalKind) : sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)
                                         : (inputChoices || linkedSource) ? unsigned(INPUTSRC_LAST) : unsigned(MIXSRC_LAST)) + 1
                                         : pageSize(browse.page);
   if (!browse.row.length && !browse.status) {
-    while (!curveChoices && browse.next < end && !(sensorChoices ? sensorChoiceAvailable(sensorKind, browse.next) :
+    while (!curveChoices && browse.next < end && !(logicalChoices ? logicalChoiceAvailable(logicalKind, browse.next) :
+                                           sensorChoices ? sensorChoiceAvailable(sensorKind, browse.next) :
                                            choices ? (linkedSource ? editorSourceAvailable(browse.next, MIXSRC_FIRST) :
                                                       inputChoices ? inputChoiceAvailable(browse.next, switches) :
                                                       ((!switches && browse.next == 0) ||
                                                        mixChoiceAvailable(browse.next, switches))) :
                                            rowAvailable(browse.page, browse.next))) ++browse.next;
     if (browse.count < RowsPerRead && browse.next < end) {
-      if (sensorChoices) fillSensorChoice(browse.row, sensorKind, browse.next++);
+      if (logicalChoices) fillLogicalChoice(browse.row, logicalKind, browse.next++);
+      else if (sensorChoices) fillSensorChoice(browse.row, sensorKind, browse.next++);
       else if (curveChoices) {
         const int value = switches ? int(browse.next) - MAX_CURVES : browse.next;
         browse.row.signedNumber(value);
@@ -1622,7 +1896,8 @@ void bluetoothPrepareRioBrowse()
     }
   }
   if (!browse.row.length || browse.status) {
-    const uint16_t next = browse.next | (sensorChoices ? browse.sensorQuery & 0xff00 :
+    const uint16_t next = browse.next | (logicalChoices ? browse.logicalQuery & ~LogicalChoiceIndex :
+                                         sensorChoices ? browse.sensorQuery & 0xff00 :
                                          choices ? browse.mixQuery & (~ChoiceIndexMask |
                                              ((inputChoices || linkedSource) ? TelemetrySourceChoices | LinkedSourceChoices : 0)) : 0);
     const uint8_t packet[20] = {1, 9, browse.token, browse.page, browse.count,
