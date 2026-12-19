@@ -4650,7 +4650,8 @@ namespace {
 constexpr uint16_t MovedChoiceLeaseRequest = 0x4d56;
 enum class MovedChoiceScope : uint8_t {
   None, InputSource, MixSource, LinkedSource, InputSwitch, MixSwitch,
-  LogicalSource, LogicalSwitch, SpecialSource, SpecialSwitch, ModelSwitch
+  LogicalSource, LogicalSwitch, SpecialSource, SpecialSwitch, ModelSwitch,
+  ThrottleTrace, ThrottleTrim, HeliSource, ScriptSource, RfArmingSwitch
 };
 
 // Keep an independent baseline. Native source pickers and switch warnings
@@ -4658,10 +4659,12 @@ enum class MovedChoiceScope : uint8_t {
 struct RioMovedChoice {
   MovedChoiceScope scope = MovedChoiceScope::None;
   uint32_t model;
+  uint16_t cursor;
   tmr10ms_t activity, sampled;
   uint8_t token;
   bool inverted, primed, pending;
   int16_t analogs[MAX_ANALOG_INPUTS];
+  int16_t trims[MAX_TRIMS];
   swarnstate_t switches;
   uint8_t positions[MAX_POTS];
   uint8_t packet[20];
@@ -4671,7 +4674,9 @@ bool movedChoiceIsSource(MovedChoiceScope scope)
 {
   return scope == MovedChoiceScope::InputSource || scope == MovedChoiceScope::MixSource ||
          scope == MovedChoiceScope::LinkedSource || scope == MovedChoiceScope::LogicalSource ||
-         scope == MovedChoiceScope::SpecialSource;
+         scope == MovedChoiceScope::SpecialSource || scope == MovedChoiceScope::ThrottleTrace ||
+         scope == MovedChoiceScope::ThrottleTrim || scope == MovedChoiceScope::HeliSource ||
+         scope == MovedChoiceScope::ScriptSource;
 }
 
 bool availableMovedChoice(const RioMovedChoice& state, int id)
@@ -4689,6 +4694,15 @@ bool availableMovedChoice(const RioMovedChoice& state, int id)
     case MovedChoiceScope::SpecialSwitch:
       return specialChoiceAvailable(state.inverted ? SpecialInvertedSwitches : SpecialSwitches, id);
     case MovedChoiceScope::ModelSwitch: return browseSwitchAvailable(state.inverted ? -id : id);
+    case MovedChoiceScope::ThrottleTrace: return setupSourceAvailable(ThrottleTrace, id);
+    case MovedChoiceScope::ThrottleTrim: return setupSourceAvailable(ThrottleTrimSource, id);
+#if defined(HELI)
+    case MovedChoiceScope::HeliSource: return heliSourceAvailable(id);
+#endif
+#if defined(LUA_MODEL_SCRIPTS)
+    case MovedChoiceScope::ScriptSource: return scriptSourceAvailable(id);
+#endif
+    case MovedChoiceScope::RfArmingSwitch: return rfArmingSwitchAvailable(id);
     default: return false;
   }
 }
@@ -4697,6 +4711,7 @@ void setMovedChoice(tmr10ms_t now)
 {
   auto scope = MovedChoiceScope::None;
   bool inverted = false;
+  unsigned listStart = 0;
   if ((browse.page == Inputs || browse.page == Mixes) &&
       (browse.mixQuery & CurveChoiceOffset) == MixChoiceOffset) {
     if (browse.mixQuery & SwitchChoices)
@@ -4723,14 +4738,44 @@ void setMovedChoice(tmr10ms_t now)
       scope = MovedChoiceScope::SpecialSwitch;
       inverted = kind == SpecialInvertedSwitches;
     }
+  } else if (browse.page == ModelSetupPage && browse.first >= SetupTraceChoices && browse.first < SetupOther) {
+    const bool trim = browse.first >= SetupTrimChoices;
+    scope = trim ? MovedChoiceScope::ThrottleTrim : MovedChoiceScope::ThrottleTrace;
+    listStart = trim ? SetupTrimChoices : SetupTraceChoices;
+#if defined(HELI)
+  } else if (browse.page == HeliPage && browse.first >= HeliSourceStart) {
+    scope = MovedChoiceScope::HeliSource;
+    listStart = HeliSourceStart;
+#endif
+#if defined(LUA_MODEL_SCRIPTS)
+  } else if (browse.page == ModelScripts && browse.first >= ScriptSourceCursor) {
+    scope = MovedChoiceScope::ScriptSource;
+    listStart = ScriptSourceCursor;
+#endif
+  } else if (browse.page == RfModules && browse.first >= RfArmingSwitches) {
+    scope = MovedChoiceScope::RfArmingSwitch;
+    listStart = RfArmingSwitches;
   }
-  movedChoice.scope = scope;
-  movedChoice.inverted = inverted;
-  movedChoice.token = browse.token;
-  movedChoice.model = scope == MovedChoiceScope::None ? 0 : activeModelId();
-  movedChoice.activity = now;
-  movedChoice.sampled = now;
-  movedChoice.primed = movedChoice.pending = false;
+  auto& state = movedChoice;
+  const auto model = scope == MovedChoiceScope::None ? 0 : activeModelId();
+  // Setup editors fetch successive pages while the same picker remains open.
+  // Keep its baseline and repeat the latest suggestion with the new token.
+  const bool continuation = listStart && browse.first > listStart && browse.first > state.cursor &&
+                            state.scope == scope && state.model == model;
+  state.scope = scope;
+  state.inverted = inverted;
+  state.token = browse.token;
+  state.model = model;
+  state.cursor = browse.first;
+  state.activity = now;
+  if (continuation) {
+    state.packet[2] = state.token;
+    state.pending = state.packet[3] != 0;
+  } else {
+    state.sampled = now;
+    state.primed = state.pending = false;
+    state.packet[3] = 0;
+  }
 }
 
 void prepareMovedChoice(tmr10ms_t now)
@@ -4764,6 +4809,12 @@ void prepareMovedChoice(tmr10ms_t now)
       }
     }
     if (detected) memcpy(state.analogs, calibratedAnalogs, sizeof(state.analogs));
+    for (unsigned i = 0; i < keysGetMaxTrims(); ++i) {
+      const auto value = getTrimValue(mixerCurrentFlightMode, i);
+      if (!detected && state.primed && value != state.trims[i] &&
+          availableMovedChoice(state, MIXSRC_FIRST_TRIM + i)) detected = MIXSRC_FIRST_TRIM + i;
+      state.trims[i] = value;
+    }
   }
 
   swarnstate_t current = 0;
