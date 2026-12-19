@@ -886,7 +886,7 @@ void fillInputSpec(Row& row, uint8_t index)
   row.signedNumber(line.trimSource);
   row.number(mixFlightModeMask());
   row.number(line.flightModes & mixFlightModeMask());
-  for (unsigned side = 1; side <= 3; ++side) row.add(STR_VCURVEFUNC[4 - side]);
+  for (unsigned side = 1; side <= 3; ++side) row.add(STR_VCURVEFUNC[3 - side]);
   for (int trim = -int(keysGetMaxTrims()); trim <= TRIM_OFF; ++trim) {
     if (!inputTrimAvailable(line, trim)) continue;
     row.signedNumber(trim);
