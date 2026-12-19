@@ -31,5 +31,6 @@ extern uint8_t menuCalibrationState;
 extern int8_t s_currCh;
 
 uint8_t getExposCount();
+void copyExpo(uint8_t source, uint8_t dest, uint8_t input);
 void deleteExpo(uint8_t idx);
 void insertExpo(uint8_t idx, uint8_t input);

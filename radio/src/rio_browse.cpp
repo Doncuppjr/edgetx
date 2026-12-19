@@ -17,6 +17,9 @@
 #include "pulses/modules_helpers.h"
 #include "tasks/mixer_task.h"
 #include "rio_model_files.h"
+#if defined(GUI) && defined(COLORLCD)
+#include "gui/colorlcd/menus.h"
+#endif
 
 namespace {
 
@@ -612,8 +615,88 @@ uint8_t applySensorFieldEdit(const uint8_t (&request)[7])
   return Applied;
 }
 
+#if defined(GUI) && defined(COLORLCD)
+enum LineCommand : uint8_t { AddLine, DuplicateLine, MoveEarlier, MoveLater, DeleteLine };
+
+uint32_t activeModelId()
+{
+  uint32_t hash = 2166136261u;
+  for (const char* ch = g_eeGeneral.currModelFilename; *ch; ++ch)
+    hash = (hash ^ uint8_t(*ch)) * 16777619u;
+  return hash;
+}
+
+uint8_t applyLineCommand(const uint8_t (&request)[7])
+{
+  if (modelMayBeLive()) return Live;
+  const bool mix = request[1] & 8;
+  const auto command = LineCommand(request[1] & 7);
+  const unsigned slot = request[2];
+  const uint32_t revision = uint32_t(request[3]) | (uint32_t(request[4]) << 8) |
+                            (uint32_t(request[5]) << 16) | (uint32_t(request[6]) << 24);
+  const unsigned capacity = mix ? MAX_MIXERS : MAX_EXPOS;
+  const unsigned count = mix ? getMixCount() : getExposCount();
+  const auto groupAt = [mix](unsigned index) {
+    return mix ? unsigned(mixAddress(index)->destCh) : unsigned(expoAddress(index)->chn);
+  };
+  const auto validAt = [mix](unsigned index) {
+    return mix ? mixAddress(index)->srcRaw != 0 : EXPO_VALID(expoAddress(index)) != 0;
+  };
+  for (unsigned i = 0; i < capacity; ++i)
+    if (validAt(i) != (i < count)) return Stale;
+
+  if (command == AddLine) {
+    if (revision != activeModelId()) return Stale;
+    if (slot >= (mix ? MAX_OUTPUT_CHANNELS : MAX_INPUTS) || count == capacity)
+      return Invalid;
+    unsigned at = 0;
+    while (at < count && groupAt(at) <= slot) ++at;
+    if (mix) insertMix(at, slot);
+    else insertExpo(at, slot);
+    return Applied;
+  }
+
+  if (slot >= count) return Stale;
+  const auto current = mix ? rowRevision(*mixAddress(slot), slot) & MixRevisionMask
+                           : rowRevision(*expoAddress(slot), slot);
+  if (current != revision) return Stale;
+  const unsigned group = groupAt(slot);
+  switch (command) {
+    case DuplicateLine:
+      if (count == capacity) return Invalid;
+      if (mix) copyMix(slot, slot + 1, group);
+      else copyExpo(slot, slot + 1, group);
+      return Applied;
+    case MoveEarlier:
+    case MoveLater: {
+      const bool earlier = command == MoveEarlier;
+      if ((earlier && slot == 0) || (!earlier && slot + 1 == count)) return Invalid;
+      const unsigned next = earlier ? slot - 1 : slot + 1;
+      if (groupAt(next) != group) return Invalid;
+      if (mix) moveMix(slot, earlier);
+      else {
+        MixerExclusion lock;
+        memswap(expoAddress(slot), expoAddress(next), sizeof(ExpoData));
+        storageDirty(EE_MODEL);
+      }
+      return Applied;
+    }
+    case DeleteLine:
+      if (mix) deleteMix(slot);
+      else deleteExpo(slot);
+      return Applied;
+    default:
+      return Invalid;
+  }
+}
+#endif
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
+#if defined(GUI) && defined(COLORLCD)
+  if (request[0] == 0xff && (request[1] & 0xf0) == 0xe0)
+    return applyLineCommand(request);
+#endif
   if ((request[0] & 0xc0) == OutputFieldEdit && (request[1] & SensorFieldEdit))
     return applySensorFieldEdit(request);
   if ((request[0] & 0xc0) == OutputFieldEdit) return applyOutputFieldEdit(request);
@@ -1005,7 +1088,7 @@ void bluetoothPrepareRioBrowse()
     memset(result, 0, sizeof(result));
     result[0] = 1;
     result[1] = 10;
-    result[2] = edit[0] == 0xff && edit[1] >= 0x80
+    result[2] = edit[0] == 0xff && (edit[1] & 0xe0) == 0x80
         ? rioModelFilesCommand(edit, result + 10, now, modelMayBeLive()) : applyEdit(edit);
     memcpy(result + 3, edit, sizeof(edit));
     resultAt = now;
