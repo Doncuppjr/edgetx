@@ -15,11 +15,15 @@
 **The cutting edge open-source firmware for your R/C radio!**
 
 
-### TX15 ANCHOR and YACHT integration in this fork
+### RIO, ANCHOR and YACHT integration in this fork
 
-See the [bench reproduction guide](docs/demos/TX15-ANCHOR-YACHT-PIPELINE.md)
-for the native Nordic trainer link, USB and Bluetooth module updates,
-and ELRS latency measurements.
+The reference bench uses a TX16S Mk3, an nRF54L15 ANCHOR on AUX2,
+an nRF54L15 Sense YACHT and RIO on a Galaxy Z Fold3. See the
+[integration and bench guide](docs/demos/TX15-ANCHOR-YACHT-PIPELINE.md)
+for the current configuration and the original TX15 validation.
+The [Bluetooth tool](docs/headphones/README.md) manages the module,
+trainer, tracking and audio. The [EdgeTX GPS tool](docs/gps/README.md)
+shows receiver status and settings. [RIO on Android](https://github.com/Doncuppjr/rio)
 
 ### About EdgeTX
 EdgeTX is the cutting edge of OpenTX. It is the place where innovative ideas and cutting-edge features are developed and field-tested by the enthusiasts of our hobby. EdgeTX is a community project – ideas from the community, developed by the community, and enjoyed by the community! The community will always have a say in what EdgeTX is and what EdgeTX will be in the future. Without community feedback and involvement EdgeTX cannot exist.

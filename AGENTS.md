@@ -52,3 +52,11 @@ until the right horizontal gimbal wire is repaired.
 
 [Anchor firmware and bench findings](https://github.com/Doncuppjr/anchor/blob/main/AGENT.md) ·
 [Yacht firmware guide](https://github.com/Doncuppjr/yacht/blob/main/AGENT.md)
+
+## Current stack and release checks
+
+The reference Mk3 uses AUX2/USART3 with the nRF54L15 Anchor at verified 4 Mbaud, and the Fold3 connects to Anchor over BLE. Yacht tracks independently at 2.5 ms SCI on LE 2M. The TX15 nRF52840/AUX3 setup remains the earlier reference. Use the capability and board definitions when selecting a port, and verify the actual pin and enable route. [Cross-project hardware matrix](docs/demos/TX15-ANCHOR-YACHT-PIPELINE.md)
+
+RIO's Boomer and WipperSnapper layouts use the same EdgeTX APIs. Route changes through the firmware-owned model guard, field dependencies, save and readback. Keep SD, BLE and UI work out of the RF and mixer path. Test live readback in both layouts, including an ordinary reboot. Preserve both the live latest-value stream and the acknowledged settings path.
+
+Use the [full firmware workflow](.github/workflows/build_fw.yml) to check standard target builds and the separate TX15/Mk3 Anchor Bluetooth artifacts. Run the Android workflow on the corresponding RIO revision. Bench-only fixtures and lifecycle options should never replace a published stock firmware configuration. [RIO agent guide](https://github.com/Doncuppjr/rio/blob/main/AGENTS.md) · [Anchor agent guide](https://github.com/Doncuppjr/anchor/blob/main/AGENT.md) · [Yacht agent guide](https://github.com/Doncuppjr/yacht/blob/main/AGENT.md)
