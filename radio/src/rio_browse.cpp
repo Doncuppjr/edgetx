@@ -225,6 +225,71 @@ bool mixChoiceAvailable(uint16_t id, bool switches)
   return abs(value) >= MIXSRC_FIRST && abs(value) <= MIXSRC_LAST && isSourceAvailable(value);
 }
 
+constexpr uint8_t InputFieldFlag = 0x80;
+static_assert(MAX_EXPOS <= MixSlotMask + 1);
+enum InputField : uint8_t { InputSource = 1, InputSwitch, InputSide, InputTrim, InputFlightModes };
+
+bool inputChoiceAvailable(uint16_t id, bool switches)
+{
+  const int source = abs(choiceValue(id));
+  return mixChoiceAvailable(id, switches) &&
+      (switches ? id != InvertedChoice : source >= INPUTSRC_FIRST && source <= INPUTSRC_LAST);
+}
+
+bool inputTrimAvailable(const ExpoData& line, int8_t trim)
+{
+  if (trim == TRIM_ON) return abs(line.srcRaw) <= MIXSRC_LAST_STICK;
+  return trim <= TRIM_OFF && trim > TRIM_OFF - keysGetMaxTrims();
+}
+
+bool setInputField(ExpoData& line, InputField field, uint16_t value)
+{
+  switch (field) {
+    case InputSource:
+      if (!inputChoiceAvailable(value, false)) return false;
+      line.srcRaw = choiceValue(value);
+      if (!inputTrimAvailable(line, line.trimSource)) line.trimSource = TRIM_OFF;
+      return true;
+    case InputSwitch:
+      if (!inputChoiceAvailable(value, true)) return false;
+      line.swtch = choiceValue(value);
+      return true;
+    case InputSide:
+      if (value < 1 || value > 3) return false;
+      line.mode = value;
+      return true;
+    case InputTrim: {
+      const int trim = int16_t(value);
+      if (trim < INT8_MIN || trim > INT8_MAX || !inputTrimAvailable(line, trim)) return false;
+      line.trimSource = trim;
+      return true;
+    }
+    case InputFlightModes:
+      if (!mixFlightModeMask() || (value & ~mixFlightModeMask())) return false;
+      line.flightModes = (line.flightModes & ~mixFlightModeMask()) | value;
+      return true;
+  }
+  return false;
+}
+
+uint8_t applyInputFieldEdit(const uint8_t (&request)[7])
+{
+  const uint8_t index = request[0] & MixSlotMask;
+  const uint16_t value = uint16_t(request[2]) | (uint16_t(request[3]) << 8);
+  const uint32_t revision = uint32_t(request[4]) | (uint32_t(request[5]) << 8) |
+                            (uint32_t(request[6]) << 16);
+  {
+    MixerExclusion lock;
+    if (modelMayBeLive()) return Live;
+    auto& line = *expoAddress(index);
+    if (!EXPO_VALID(&line) || (rowRevision(line, index) & 0xffffff) != revision) return Stale;
+    if (!setInputField(line, InputField(request[1] & ~InputFieldFlag), value)) return Invalid;
+    if ((rowRevision(line, index) & 0xffffff) == revision) return Applied;
+  }
+  storageDirty(EE_MODEL);
+  return Applied;
+}
+
 bool setMixField(MixData& line, unsigned index, MixField field, uint16_t value)
 {
   const auto signedValue = int16_t(value);
@@ -701,7 +766,8 @@ uint8_t applyEdit(const uint8_t (&request)[7])
   if ((request[0] & 0xc0) == OutputFieldEdit && (request[1] & SensorFieldEdit))
     return applySensorFieldEdit(request);
   if ((request[0] & 0xc0) == OutputFieldEdit) return applyOutputFieldEdit(request);
-  if ((request[0] & 0xc0) == MixFieldEdit) return applyMixFieldEdit(request);
+  if ((request[0] & 0xc0) == MixFieldEdit)
+    return request[1] & InputFieldFlag ? applyInputFieldEdit(request) : applyMixFieldEdit(request);
   const bool mix = request[0] & MixEditFlag;
   const uint32_t tail = uint32_t(request[3]) | (uint32_t(request[4]) << 8) |
                         (uint32_t(request[5]) << 16) | (uint32_t(request[6]) << 24);
@@ -806,6 +872,25 @@ bool rowAvailable(uint8_t page, uint16_t index)
     case Mixes: return mixAddress(index)->srcRaw != 0;
     case Telemetry: return g_model.telemetrySensors[index].isAvailable();
     default: return true;
+  }
+}
+
+void fillInputSpec(Row& row, uint8_t index)
+{
+  const auto& line = *expoAddress(index);
+  row.number(rowRevision(line, index) & 0xffffffu);
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.add(getSourceString(line.srcRaw));
+  row.add(line.swtch ? getSwitchPositionName(line.swtch) : "");
+  row.number(line.mode);
+  row.signedNumber(line.trimSource);
+  row.number(mixFlightModeMask());
+  row.number(line.flightModes & mixFlightModeMask());
+  for (unsigned side = 1; side <= 3; ++side) row.add(STR_VCURVEFUNC[4 - side]);
+  for (int trim = TRIM_OFF - keysGetMaxTrims() + 1; trim <= TRIM_ON; ++trim) {
+    if (!inputTrimAvailable(line, trim)) continue;
+    row.signedNumber(trim);
+    row.add(getTrimSourceLabel(abs(line.srcRaw), trim));
   }
 }
 
@@ -1164,11 +1249,16 @@ void bluetoothPrepareRioBrowse()
         browse.status = 1;
       }
       browse.next = pageSize(Outputs);
-    } else if (browse.page == Mixes && (browse.next & (MixSpecOffset | MixChoiceOffset))) {
+    } else if ((browse.page == Inputs || browse.page == Mixes) &&
+               (browse.next & (MixSpecOffset | MixChoiceOffset))) {
       browse.mixQuery = browse.next;
       if ((browse.mixQuery & CurveChoiceOffset) == MixSpecOffset) {
         const unsigned slot = browse.mixQuery & MixSlotMask;
-        if (slot < pageSize(Mixes) && rowAvailable(Mixes, slot)) {
+        if (browse.page == Inputs) {
+          previewSlot = -1;
+          if (slot < pageSize(Inputs) && rowAvailable(Inputs, slot)) fillInputSpec(browse.row, slot);
+          else browse.status = 1;
+        } else if (slot < pageSize(Mixes) && rowAvailable(Mixes, slot)) {
           previewSlot = slot;
           previewPage = Mixes;
           memcpy(previewFile, browse.activeFile, sizeof(previewFile));
@@ -1176,7 +1266,7 @@ void bluetoothPrepareRioBrowse()
         } else {
           browse.status = 1;
         }
-        browse.next = pageSize(Mixes);
+        browse.next = pageSize(browse.page);
       } else {
         browse.next &= ChoiceIndexMask;
       }
@@ -1209,7 +1299,8 @@ void bluetoothPrepareRioBrowse()
   const unsigned end = sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES) : unsigned(MIXSRC_LAST)) + 1 : pageSize(browse.page);
   if (!browse.row.length && !browse.status) {
     while (!curveChoices && browse.next < end && !(sensorChoices ? sensorChoiceAvailable(sensorKind, browse.next) :
-                                           choices ? mixChoiceAvailable(browse.next, switches) :
+                                           choices ? (browse.page == Inputs ? inputChoiceAvailable(browse.next, switches)
+                                                                            : mixChoiceAvailable(browse.next, switches)) :
                                            rowAvailable(browse.page, browse.next))) ++browse.next;
     if (browse.count < RowsPerRead && browse.next < end) {
       if (sensorChoices) fillSensorChoice(browse.row, sensorKind, browse.next++);
