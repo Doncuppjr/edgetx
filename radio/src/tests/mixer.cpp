@@ -618,6 +618,7 @@ TEST(Curves, ResizeAndEditPreserveNeighboringCurve)
   MODEL_RESET();
   MIXER_RESET();
   setModelDefaults();
+  loadCurves();
   ASSERT_TRUE(setCurvePoint(1, 0, false, -100));
 
   ASSERT_TRUE(configureCurve(0, CURVE_TYPE_STANDARD, 16));
