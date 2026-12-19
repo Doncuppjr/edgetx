@@ -78,6 +78,19 @@ TEST(Timers, timerSet)
   EXPECT_TRUE(evalTimersForNSecondsAndTest(0, THR_100, 1, TMR_OFF, 300));
 }
 
+TEST(Timers, displayRemainingAndElapsed)
+{
+  initModelTimer(0, TMRMODE_ON, 30);
+  timerSet(0, -5);
+  EXPECT_EQ(timerDisplayValue(0), -5);
+  g_model.timers[0].showElapsed = 1;
+  EXPECT_EQ(timerDisplayValue(0), 35);
+
+  g_model.timers[0].start = 0;
+  timerSet(0, 12);
+  EXPECT_EQ(timerDisplayValue(0), 12);
+}
+
 TEST(Timers, timerGreaterThan9hours)
 {
   initModelTimer(0, TMRMODE_ON, 0);
