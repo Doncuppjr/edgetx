@@ -2648,7 +2648,7 @@ void fillModelScriptRow(Row& row, unsigned cursor, unsigned first)
   row.number(spec.kind);
   row.signedNumber(spec.min);
   row.signedNumber(spec.max);
-  row.number(spec.mask);
+  row.number(spec.kind == SetupReadOnly ? field - ScriptFirstOutput : spec.mask);
   if (field == ScriptSelect || field == ScriptName) row.add(config.name, LEN_SCRIPT_NAME);
   if (field == ScriptSelect || field == ScriptFile) {
     row.add(config.file[0] ? config.file : "---", LEN_SCRIPT_FILENAME);
@@ -4172,6 +4172,26 @@ void prepareRuleLive(tmr10ms_t now)
     ++trainerSequence;
   }
   if (!ruleLivePage || activeModelId() != ruleLiveModel || tmr10ms_t(now - ruleLiveSent) < 20) return;
+#if defined(LUA_MODEL_SCRIPTS)
+  if (ruleLivePage == ModelScripts) {
+    static_assert(MAX_SCRIPT_OUTPUTS <= 6);
+    if (scriptFocus < 0 || scriptFocus >= MAX_SCRIPTS || !modelCustomScriptsEnabled()) return;
+    uint8_t packet[20] = {1, 22};
+    for (unsigned b = 0; b < 4; ++b) packet[2 + b] = ruleLiveModel >> (8 * b);
+    packet[6] = scriptFocus;
+    if (luaState == INTERPRETER_RUNNING && g_model.scriptsData[scriptFocus].file[0]) {
+      const auto& io = scriptInputsOutputs[scriptFocus];
+      packet[7] = std::min<unsigned>(io.outputsCount, MAX_SCRIPT_OUTPUTS);
+      for (unsigned i = 0; i < packet[7]; ++i) {
+        const uint16_t value = calcRESXto1000(io.outputs[i].value);
+        packet[8 + i * 2] = value;
+        packet[9 + i * 2] = value >> 8;
+      }
+    }
+    if (bluetoothQueueRioLive(packet)) ruleLiveSent = now;
+    return;
+  }
+#endif
   if (ruleLivePage == RfModules) {
     uint8_t packet[20] = {1, 20};
     for (unsigned i = 0; i < 4; ++i) packet[2 + i] = ruleLiveModel >> (8 * i);
@@ -4745,7 +4765,11 @@ void bluetoothPrepareRioBrowse()
     }
     ruleLivePage = browse.page == LogicalSwitches || browse.page == SpecialFunctions ||
                    browse.page == TimerPage || browse.page == RfModules ||
-                   browse.page == TrainerPage ? browse.page : 0;
+                   browse.page == TrainerPage
+#if defined(LUA_MODEL_SCRIPTS)
+                   || (browse.page == ModelScripts && browse.next >= ScriptDetails && browse.next < ScriptFiles)
+#endif
+                   ? browse.page : 0;
     setRioTrainerMonitor(ruleLivePage == TrainerPage);
     if (ruleLivePage) ruleLiveModel = activeModelId();
     if (browse.page != SpecialFunctions) specialFocus = -1;
