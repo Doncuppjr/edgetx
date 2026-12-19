@@ -27,6 +27,7 @@
 #include "pulses/modules_helpers.h"
 #include "tasks/mixer_task.h"
 #include "rio_model_files.h"
+#include "switches.h"
 #if defined(USBJ_EX)
 #include "usb_joystick.h"
 #endif
@@ -37,7 +38,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage, RfModules, TrainerPage, ModelMetadata, UsbJoystickPage };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage, RfModules, TrainerPage, ModelMetadata, UsbJoystickPage, HeliPage, FunctionSwitchPage };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -110,10 +111,11 @@ constexpr unsigned MetadataLabel = 0x20, MetadataImage = 0x21;
 constexpr uint8_t SetupEditMarker = 0x30;
 constexpr unsigned SetupThrottle = 0x100, SetupTrims = 0x200, SetupWarnings = 0x300;
 constexpr unsigned SetupSwitches = 0x320, SetupPots = 0x380;
-constexpr unsigned SetupTraceChoices = 0x400, SetupTrimChoices = 0x600, SetupFeatures = 0x6e0;
+constexpr unsigned SetupTraceChoices = 0x400, SetupTrimChoices = 0x600, SetupOther = 0x6b0, SetupFeatures = 0x6e0;
 static_assert(MAX_SWITCHES <= SetupPots - SetupSwitches && MAX_POTS <= SetupTraceChoices - SetupPots);
 static_assert(MIXSRC_LAST_CH < SetupTrimChoices - SetupTraceChoices);
-static_assert(MIXSRC_LAST_TRIM < SetupFeatures - SetupTrimChoices);
+static_assert(MIXSRC_LAST_TRIM < SetupOther - SetupTrimChoices);
+static_assert(MAX_ANALOG_INPUTS + 1 <= SetupFeatures - SetupOther);
 enum SetupField : uint8_t {
   ThrottleReverse = 1, ThrottleTrace, ThrottleTrim, ThrottleTrimSource,
   TrimIncrement, ExtendedTrims, TrimDisplay, HatsSetting,
@@ -122,9 +124,9 @@ enum SetupField : uint8_t {
   FeatureThemes, FeatureGlobalFunctions, FeatureTrainer,
   FeatureHeli, FeatureFlightModes, FeatureGlobalVariables, FeatureCurves,
   FeatureLogicalSwitches, FeatureSpecialFunctions, FeatureLuaScripts,
-  FeatureTelemetry
+  FeatureTelemetry, JitterFilter, CenterBeep
 };
-static_assert(FeatureTelemetry < 32);
+static_assert(CenterBeep < 32);
 enum SetupKind : uint8_t { SetupChoice, SetupSource, SetupNumber, SetupReadOnly, SetupAction };
 constexpr uint8_t TimerEditMarker = 0x50;
 constexpr unsigned TimerNameParts = (LEN_TIMER_NAME + 1) / 2;
@@ -1810,8 +1812,22 @@ bool setupSourceAvailable(unsigned field, int source)
 
 bool setupSetting(unsigned field, unsigned index, SetupSetting& spec)
 {
-  if (index && field != SwitchWarning && field != PotWarning) return false;
+  if (index && field != SwitchWarning && field != PotWarning && field != CenterBeep) return false;
   switch (field) {
+    case JitterFilter:
+      spec = {STR_JITTER_FILTER, g_model.jitterFilter, 0, 2, SetupChoice, STR_ADCFILTERVALUES};
+      break;
+    case CenterBeep: {
+      const unsigned sticks = adcGetMaxInputs(ADC_INPUT_MAIN);
+      const unsigned pot = index >= sticks ? index - sticks : 0;
+      if (index >= sticks &&
+          (pot >= adcGetMaxInputs(ADC_INPUT_FLEX) ||
+           !IS_POT_SLIDER_AVAILABLE(pot) || IS_POT_MULTIPOS(pot))) return false;
+      const char* label = index < sticks ? getAnalogShortLabel(index) : getAnalogLabel(ADC_INPUT_FLEX, pot);
+      spec = {label, int(bfSingleBitGet<BeepANACenter>(g_model.beepANACenter, index)),
+              0, 1, SetupChoice, offOn};
+      break;
+    }
     case ThrottleReverse:
       spec = {"Throttle reversed", g_model.throttleReversed, 0, 1, SetupChoice, offOn};
       break;
@@ -1900,7 +1916,8 @@ uint16_t setupRevision()
   const auto model = activeModelId();
   uint16_t revision = model ^ (model >> 16);
   revision ^= rowRevision(settings, SetupEditMarker) ^ rowRevision(g_model.switchWarning, SwitchWarning) ^
-              rowRevision(g_model.potsWarnEnabled, PotWarning);
+              rowRevision(g_model.potsWarnEnabled, PotWarning) ^
+              rowRevision(g_model.beepANACenter, CenterBeep) ^ g_model.jitterFilter;
 #if defined(GUI) && defined(COLORLCD)
   uint8_t features[FeatureTelemetry - FeatureThemes + 1] = {};
   for (unsigned field = FeatureThemes; field <= FeatureTelemetry; ++field) {
@@ -1937,6 +1954,10 @@ uint8_t applySetupEdit(const uint8_t (&request)[7])
     case TrimIncrement: g_model.trimInc = value; break;
     case ExtendedTrims: g_model.extendedTrims = value; break;
     case TrimDisplay: g_model.displayTrims = value; break;
+    case JitterFilter: g_model.jitterFilter = value; break;
+    case CenterBeep:
+      BFBIT_FLIP(g_model.beepANACenter, bfBit<BeepANACenter>(index));
+      break;
 #if defined(USE_HATS_AS_KEYS)
     case HatsSetting: g_model.hatsMode = value; break;
 #endif
@@ -1968,6 +1989,7 @@ uint8_t applySetupEdit(const uint8_t (&request)[7])
 unsigned setupPageEnd(unsigned first)
 {
   if (first >= SetupFeatures) return SetupFeatures + FeatureTelemetry - FeatureThemes + 1;
+  if (first >= SetupOther) return SetupOther + 1 + MAX_ANALOG_INPUTS;
   if (first < SetupThrottle) return 3;
   if (first < SetupTrims) return SetupThrottle + 4;
   if (first < SetupWarnings) return SetupTrims + 4;
@@ -1980,6 +2002,11 @@ unsigned setupFieldAt(unsigned row, unsigned& index)
 {
   index = 0;
   if (row >= SetupFeatures) return FeatureThemes + row - SetupFeatures;
+  if (row == SetupOther) return JitterFilter;
+  if (row > SetupOther) {
+    index = row - SetupOther - 1;
+    return CenterBeep;
+  }
   if (row < SetupTrims) return ThrottleReverse + row - SetupThrottle;
   if (row < SetupWarnings) return TrimIncrement + row - SetupTrims;
   if (row < SetupSwitches) return DisplayChecklist + row - SetupWarnings;
@@ -1999,6 +2026,12 @@ bool setupRowAvailable(unsigned row)
     SetupSetting spec{};
     return setupSetting(FeatureThemes + row - SetupFeatures, 0, spec);
   }
+  if (row >= SetupOther) {
+    unsigned index;
+    const unsigned field = setupFieldAt(row, index);
+    SetupSetting spec{};
+    return setupSetting(field, index, spec);
+  }
   if (row >= SetupTrimChoices) return setupSourceAvailable(ThrottleTrimSource, row - SetupTrimChoices);
   if (row >= SetupTraceChoices) return setupSourceAvailable(ThrottleTrace, row - SetupTraceChoices);
   unsigned index;
@@ -2014,7 +2047,7 @@ void fillSetupRow(Row& row, unsigned cursor)
     row.number(cursor);
     return;
   }
-  if (cursor >= SetupTraceChoices && cursor < SetupFeatures) {
+  if (cursor >= SetupTraceChoices && cursor < SetupOther) {
     const unsigned source = cursor - (cursor < SetupTrimChoices ? SetupTraceChoices : SetupTrimChoices);
     row.number(source);
     row.add(getSourceString(source));
@@ -2041,6 +2074,362 @@ void fillSetupRow(Row& row, unsigned cursor)
     row.add(setupSourceAvailable(field, spec.value) ? getSourceString(spec.value) : "");
   }
 }
+
+#if defined(HELI)
+constexpr uint16_t HeliRoute = 0x8200;
+constexpr uint16_t HeliRouteMask = 0xfe00;
+constexpr unsigned HeliSourceStart = 0x10;
+constexpr uint8_t HeliEditMarker = 0x35;
+enum HeliField : unsigned {
+  HeliType, HeliRing, HeliElevator, HeliElevatorWeight, HeliAileron,
+  HeliAileronWeight, HeliCollective, HeliCollectiveWeight, HeliCount
+};
+static_assert(HeliSourceStart + MIXSRC_LAST_CH < 0x200);
+
+bool heliSourceAvailable(int source)
+{
+  return source >= 0 && source <= MIXSRC_LAST_CH && isSourceAvailable(source);
+}
+
+SetupSetting heliSetting(unsigned field)
+{
+  const auto& swash = g_model.swashR;
+  switch (field) {
+    case HeliType: return {STR_SWASHTYPE, swash.type, 0, SWASH_TYPE_MAX, SetupChoice, STR_VSWASHTYPE};
+    case HeliRing: return {STR_SWASHRING, swash.value, 0, 100, SetupNumber};
+    case HeliElevator: return {STR_ELEVATOR, swash.elevatorSource, 0, MIXSRC_LAST_CH, SetupSource};
+    case HeliElevatorWeight: return {"Elevator weight", swash.elevatorWeight, -100, 100, SetupNumber};
+    case HeliAileron: return {STR_AILERON, swash.aileronSource, 0, MIXSRC_LAST_CH, SetupSource};
+    case HeliAileronWeight: return {"Aileron weight", swash.aileronWeight, -100, 100, SetupNumber};
+    case HeliCollective: return {STR_COLLECTIVE, swash.collectiveSource, 0, MIXSRC_LAST_CH, SetupSource};
+    default: return {"Collective weight", swash.collectiveWeight, -100, 100, SetupNumber};
+  }
+}
+
+uint16_t heliRevision()
+{
+  const auto model = activeModelId();
+  int16_t values[HeliCount];
+  for (unsigned field = 0; field < HeliCount; ++field) values[field] = heliSetting(field).value;
+  return model ^ (model >> 16) ^ rowRevision(values, HeliEditMarker);
+}
+
+unsigned heliPageEnd(unsigned first)
+{
+  return first < HeliSourceStart ? HeliCount : HeliSourceStart + MIXSRC_LAST_CH + 1;
+}
+
+void fillHeliRow(Row& row, unsigned cursor)
+{
+  if (cursor >= HeliSourceStart) {
+    const unsigned source = cursor - HeliSourceStart;
+    row.number(source);
+    row.add(getSourceString(source));
+    return;
+  }
+  const auto spec = heliSetting(cursor);
+  row.number(cursor);
+  row.number(0);
+  row.number(heliRevision());
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.signedNumber(spec.value);
+  row.add(spec.label);
+  row.number(spec.kind);
+  row.signedNumber(spec.min);
+  row.signedNumber(spec.max);
+  row.number(spec.mask);
+  if (spec.kind == SetupChoice) {
+    for (int i = spec.min; i <= spec.max; ++i) row.add(spec.labels[i - spec.min]);
+  } else if (spec.kind == SetupSource) {
+    row.add(heliSourceAvailable(spec.value) ? getSourceString(spec.value) : "");
+  }
+}
+
+uint8_t applyHeliEdit(const uint8_t (&request)[7])
+{
+  const unsigned field = request[2];
+  const int value = int16_t(request[3] | uint16_t(request[4]) << 8);
+  const uint16_t revision = request[5] | uint16_t(request[6]) << 8;
+  MixerExclusion lock;
+  if (modelMayBeLive()) return Live;
+  if (!modelHeliEnabled() || field >= HeliCount) return Invalid;
+  if (revision != heliRevision()) return Stale;
+  const auto spec = heliSetting(field);
+  if (value < spec.min || value > spec.max ||
+      (spec.kind == SetupSource && !heliSourceAvailable(value))) return Invalid;
+  if (spec.value == value) return Applied;
+  auto& swash = g_model.swashR;
+  switch (field) {
+    case HeliType: swash.type = value; break;
+    case HeliRing: swash.value = value; break;
+    case HeliElevator: swash.elevatorSource = value; break;
+    case HeliElevatorWeight: swash.elevatorWeight = value; break;
+    case HeliAileron: swash.aileronSource = value; break;
+    case HeliAileronWeight: swash.aileronWeight = value; break;
+    case HeliCollective: swash.collectiveSource = value; break;
+    case HeliCollectiveWeight: swash.collectiveWeight = value; break;
+    default: return Invalid;
+  }
+  storageDirty(EE_MODEL);
+  return Applied;
+}
+#endif
+
+#if defined(FUNCTION_SWITCHES)
+constexpr uint16_t FunctionSwitchRoute = 0x8400, FunctionSwitchRouteMask = 0xfe00;
+constexpr uint8_t FunctionSwitchEditMarker = 0x36, FunctionSwitchNameMarker = 0x37;
+constexpr unsigned FsDetailsStart = 0x20, FsDetailsStride = 16, FsGroupCount = 3;
+constexpr unsigned FsGroupStart = 0x120;
+static_assert(NUM_FUNCTIONS_SWITCHES <= 16 && LEN_SWITCH_NAME == 3);
+enum FunctionSwitchField : unsigned {
+  FsSelect, FsName, FsType, FsGroup, FsStartup,
+  FsOffR, FsOffG, FsOffB, FsOnR, FsOnG, FsOnB, FsOffLua, FsOnLua,
+  FsGroupAlways, FsGroupStartup, FsSelectGroup
+};
+
+constexpr const char* fsGroups[] = {"None", "Group 1", "Group 2", "Group 3"};
+constexpr const char* fsStartup[] = {"Off", "On", "Last"};
+
+int fsPhysicalIndex(unsigned ordinal)
+{
+  for (unsigned i = 0; i < switchGetMaxSwitches(); ++i)
+    if (switchIsCustomSwitch(i) && ordinal-- == 0) return i;
+  return -1;
+}
+
+uint16_t functionSwitchRevision()
+{
+  const auto model = activeModelId();
+  uint16_t revision = model ^ (model >> 16) ^ FunctionSwitchEditMarker;
+  for (unsigned ordinal = 0; ordinal < NUM_FUNCTIONS_SWITCHES; ++ordinal) {
+    const int sw = fsPhysicalIndex(ordinal);
+    if (sw < 0) break;
+    const uint8_t settings[] = {
+      uint8_t(g_model.cfsType(sw)), g_model.cfsGroup(sw), uint8_t(g_model.cfsStart(sw)),
+#if defined(FUNCTION_SWITCHES_RGB_LEDS)
+      g_model.cfsOffColor(sw).r, g_model.cfsOffColor(sw).g, g_model.cfsOffColor(sw).b,
+      g_model.cfsOnColor(sw).r, g_model.cfsOnColor(sw).g, g_model.cfsOnColor(sw).b,
+      g_model.cfsOffColorLuaOverride(sw), g_model.cfsOnColorLuaOverride(sw),
+#endif
+    };
+    revision = rowRevision(settings, revision ^ ordinal);
+    const auto* name = g_model.cfsName(sw);
+    for (unsigned i = 0; i < LEN_SWITCH_NAME; ++i) revision = revision * 31u + uint8_t(name[i]);
+  }
+  for (unsigned group = 1; group <= FsGroupCount; ++group)
+    revision = revision * 31u + g_model.cfsGroupAlwaysOn(group);
+  return revision;
+}
+
+int fsGroupStartValue(unsigned group)
+{
+  const int sw = groupDefaultSwitch(group);
+  if (sw < 0) return 0;
+  for (unsigned ordinal = 0; ordinal < NUM_FUNCTIONS_SWITCHES; ++ordinal)
+    if (fsPhysicalIndex(ordinal) == sw) return ordinal + 1;
+  return NUM_FUNCTIONS_SWITCHES + 1;
+}
+
+bool fsSetting(unsigned field, unsigned index, SetupSetting& spec)
+{
+  if (field == FsSelectGroup || field == FsGroupAlways || field == FsGroupStartup) {
+    if (index == 0 || index > FsGroupCount || firstSwitchInGroup(index) < 0) return false;
+    if (field == FsSelectGroup) spec = {fsGroups[index], 0, 0, 0, SetupAction};
+    if (field == FsGroupAlways) spec = {"Always on", g_model.cfsGroupAlwaysOn(index), 0, 1, SetupChoice, offOn};
+    if (field == FsGroupStartup) {
+      unsigned mask = 1;
+      for (unsigned ordinal = 0; ordinal < NUM_FUNCTIONS_SWITCHES; ++ordinal) {
+        const int sw = fsPhysicalIndex(ordinal);
+        if (sw >= 0 && g_model.cfsGroup(sw) == index) mask |= 1u << (ordinal + 1);
+      }
+      if (!g_model.cfsGroupAlwaysOn(index)) mask |= 1u << (NUM_FUNCTIONS_SWITCHES + 1);
+      spec = {"Startup switch", fsGroupStartValue(index), 0, NUM_FUNCTIONS_SWITCHES + 1, SetupChoice, nullptr, mask};
+    }
+    return true;
+  }
+  const int sw = fsPhysicalIndex(index);
+  if (sw < 0) return false;
+  const int type = g_model.cfsType(sw);
+  const unsigned group = g_model.cfsGroup(sw);
+  switch (field) {
+    case FsSelect: spec = {switchGetDefaultName(sw), 0, 0, 0, SetupAction}; return true;
+    case FsName: spec = {"Name", 0, 0, LEN_SWITCH_NAME, SetupAction}; return true;
+    case FsType: {
+      unsigned mask = ((1u << (SWITCH_GLOBAL + 1)) - 1) & ~(1u << SWITCH_3POS);
+      if (group && g_model.cfsGroupAlwaysOn(group)) mask &= ~(1u << SWITCH_TOGGLE);
+      spec = {"Type", type, SWITCH_NONE, SWITCH_GLOBAL, SetupChoice, STR_SWTYPES, mask};
+      return true;
+    }
+    case FsGroup: {
+      if (type == SWITCH_NONE || type == SWITCH_GLOBAL) return false;
+      unsigned mask = 15;
+      if (type == SWITCH_TOGGLE)
+        for (unsigned g = 1; g <= FsGroupCount; ++g)
+          if (g_model.cfsGroupAlwaysOn(g)) mask &= ~(1u << g);
+      spec = {"Group", int(group), 0, FsGroupCount, SetupChoice, fsGroups, mask};
+      return true;
+    }
+    case FsStartup:
+      if (type != SWITCH_2POS || group != 0) return false;
+      spec = {"Startup position", g_model.cfsStart(sw), FS_START_OFF, FS_START_PREVIOUS, SetupChoice, fsStartup};
+      return true;
+#if defined(FUNCTION_SWITCHES_RGB_LEDS)
+    case FsOffR: case FsOffG: case FsOffB:
+    case FsOnR: case FsOnG: case FsOnB: {
+      static constexpr const char* labels[] = {"Off red", "Off green", "Off blue", "On red", "On green", "On blue"};
+      auto& color = field < FsOnR ? g_model.cfsOffColor(sw) : g_model.cfsOnColor(sw);
+      const unsigned shift = (2 - (field - FsOffR) % 3) * 8;
+      spec = {labels[field - FsOffR], int(color.getColor() >> shift & 0xff), 0, 255, SetupNumber};
+      return true;
+    }
+    case FsOffLua:
+      spec = {"Off color Lua override", g_model.cfsOffColorLuaOverride(sw), 0, 1, SetupChoice, offOn};
+      return true;
+    case FsOnLua:
+      spec = {"On color Lua override", g_model.cfsOnColorLuaOverride(sw), 0, 1, SetupChoice, offOn};
+      return true;
+#endif
+    default: return false;
+  }
+}
+
+unsigned fsFieldAt(unsigned cursor, unsigned& index)
+{
+  if (cursor < NUM_FUNCTIONS_SWITCHES) {
+    index = cursor;
+    return FsSelect;
+  }
+  if (cursor < FsDetailsStart) {
+    index = cursor - NUM_FUNCTIONS_SWITCHES + 1;
+    return FsSelectGroup;
+  }
+  if (cursor < FsGroupStart) {
+    index = (cursor - FsDetailsStart) / FsDetailsStride;
+    return FsName + (cursor - FsDetailsStart) % FsDetailsStride;
+  }
+  index = (cursor - FsGroupStart) / 2 + 1;
+  return FsGroupAlways + (cursor - FsGroupStart) % 2;
+}
+
+unsigned fsPageEnd(unsigned first)
+{
+  if (first < FsDetailsStart) return NUM_FUNCTIONS_SWITCHES + FsGroupCount;
+  if (first < FsGroupStart) return FsDetailsStart +
+      ((first - FsDetailsStart) / FsDetailsStride) * FsDetailsStride + FsOnLua - FsName + 1;
+  return FsGroupStart + ((first - FsGroupStart) / 2 + 1) * 2;
+}
+
+void fillFunctionSwitchRow(Row& row, unsigned cursor)
+{
+  unsigned index;
+  const unsigned field = fsFieldAt(cursor, index);
+  SetupSetting spec{};
+  if (!fsSetting(field, index, spec)) return;
+  row.number(field);
+  row.number(index);
+  row.number(functionSwitchRevision());
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.signedNumber(spec.value);
+  row.add(spec.label);
+  row.number(spec.kind);
+  row.signedNumber(spec.min);
+  row.signedNumber(spec.max);
+  row.number(spec.mask);
+  if (field == FsName || field == FsSelect) {
+    row.add(g_model.cfsName(fsPhysicalIndex(index)), LEN_SWITCH_NAME);
+  } else if (field == FsGroupStartup) {
+    row.add("Last");
+    for (unsigned ordinal = 0; ordinal < NUM_FUNCTIONS_SWITCHES; ++ordinal) {
+      const int sw = fsPhysicalIndex(ordinal);
+      row.add(sw < 0 ? "" : switchGetDefaultName(sw));
+    }
+    row.add("Off");
+  } else if (spec.kind == SetupChoice) {
+    for (int i = spec.min; i <= spec.max; ++i) row.add(spec.labels[i - spec.min]);
+  }
+}
+
+uint8_t applyFunctionSwitchEdit(const uint8_t (&request)[7])
+{
+  const bool name = request[1] == FunctionSwitchNameMarker;
+  const unsigned field = name ? FsName : request[2];
+  const unsigned index = name ? request[3] & 0x0f : request[3];
+  const int value = request[4];
+  const uint16_t revision = request[5] | uint16_t(request[6]) << 8;
+  MixerExclusion lock;
+  if (modelMayBeLive()) return Live;
+  if (revision != functionSwitchRevision()) return Stale;
+  SetupSetting spec{};
+  if (!fsSetting(field, index, spec)) return Invalid;
+  if (!name && (spec.kind == SetupAction || value < spec.min || value > spec.max ||
+                (spec.kind == SetupChoice && !(spec.mask & (1u << (value - spec.min)))))) return Invalid;
+  if (!name && value == spec.value) return Applied;
+  const int sw = fsPhysicalIndex(index);
+  switch (field) {
+    case FsName: {
+      // Three printable ASCII characters or terminators fit in 20 bits in base 96.
+      unsigned packed = request[2] | (unsigned(request[4]) << 8) | (unsigned(request[3] >> 4) << 16);
+      char decoded[LEN_SWITCH_NAME] = {};
+      bool ended = false;
+      for (auto& c : decoded) {
+        const auto digit = packed % 96;
+        packed /= 96;
+        if (!digit) ended = true;
+        else if (ended) return Invalid;
+        else c = digit + 31;
+      }
+      if (packed) return Invalid;
+      memcpy(g_model.cfsName(sw), decoded, sizeof(decoded));
+      break;
+    }
+    case FsType:
+      g_model.cfsSetType(sw, SwitchConfig(value));
+      if (value == SWITCH_TOGGLE) {
+        g_model.cfsSetStart(sw, FS_START_PREVIOUS);
+        setFSLogicalState(sw, 0);
+      }
+#if defined(FUNCTION_SWITCHES_RGB_LEDS)
+      if (value == SWITCH_NONE) fsLedRGB(switchGetCustomSwitchIdx(sw), 0);
+#endif
+      break;
+    case FsGroup: {
+      const unsigned old = g_model.cfsGroup(sw);
+      if (groupHasSwitchOn(value)) setFSLogicalState(sw, 0);
+      g_model.cfsSetGroup(sw, value);
+      g_model.cfsSetStart(sw, value > 0 && groupDefaultSwitch(value) != -1 ? FS_START_OFF : FS_START_PREVIOUS);
+      if (value > 0) setGroupSwitchState(value);
+      setGroupSwitchState(old);
+      break;
+    }
+    case FsStartup: g_model.cfsSetStart(sw, fsStartPositionType(value)); break;
+    case FsGroupAlways:
+      g_model.cfsSetGroupAlwaysOn(index, value);
+      setGroupSwitchState(index);
+      break;
+    case FsGroupStartup: {
+      const int selected = value > 0 ? fsPhysicalIndex(value - 1) : -1;
+      for (unsigned i = 0; i < switchGetMaxSwitches(); ++i)
+        if (switchIsCustomSwitch(i) && g_model.cfsGroup(i) == index)
+          g_model.cfsSetStart(i, int(i) == selected ? FS_START_ON : value > 0 ? FS_START_OFF : FS_START_PREVIOUS);
+      break;
+    }
+#if defined(FUNCTION_SWITCHES_RGB_LEDS)
+    case FsOffR: case FsOffG: case FsOffB:
+    case FsOnR: case FsOnG: case FsOnB: {
+      auto& color = field < FsOnR ? g_model.cfsOffColor(sw) : g_model.cfsOnColor(sw);
+      const unsigned shift = (2 - (field - FsOffR) % 3) * 8;
+      color.setColor((color.getColor() & ~(0xffu << shift)) | (unsigned(value) << shift));
+      break;
+    }
+    case FsOffLua: g_model.cfsSetOffColorLuaOverride(sw, value); break;
+    case FsOnLua: g_model.cfsSetOnColorLuaOverride(sw, value); break;
+#endif
+    default: return Invalid;
+  }
+  storageDirty(EE_MODEL);
+  return Applied;
+}
+#endif
 
 bool hasRfBay(unsigned slot)
 {
@@ -2864,6 +3253,14 @@ uint8_t applyJoystickEdit(const uint8_t (&request)[7])
 
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
+#if defined(FUNCTION_SWITCHES)
+  if (request[0] == 0xff && (request[1] == FunctionSwitchEditMarker || request[1] == FunctionSwitchNameMarker))
+    return applyFunctionSwitchEdit(request);
+#endif
+#if defined(HELI)
+  if (request[0] == 0xff && request[1] == HeliEditMarker)
+    return applyHeliEdit(request);
+#endif
 #if defined(USBJ_EX)
   if (request[0] == 0xff && request[1] == JoystickEditMarker)
     return applyJoystickEdit(request);
@@ -3040,6 +3437,18 @@ bool rowAvailable(uint8_t page, uint16_t index)
       auto field = joystickFieldAt(index, channel);
       SetupSetting spec{};
       return joystickSetting(field, channel, spec);
+    }
+#endif
+#if defined(HELI)
+    case HeliPage: return modelHeliEnabled() &&
+        (index < HeliCount || (index >= HeliSourceStart && heliSourceAvailable(index - HeliSourceStart)));
+#endif
+#if defined(FUNCTION_SWITCHES)
+    case FunctionSwitchPage: {
+      unsigned slot;
+      const auto field = fsFieldAt(index, slot);
+      SetupSetting spec{};
+      return fsSetting(field, slot, spec);
     }
 #endif
     case ModelSetupPage: return setupRowAvailable(index);
@@ -3780,6 +4189,16 @@ void fillRow(Row& row, uint8_t page, uint16_t index)
       fillJoystickRow(row, index);
       break;
 #endif
+#if defined(HELI)
+    case HeliPage:
+      fillHeliRow(row, index);
+      break;
+#endif
+#if defined(FUNCTION_SWITCHES)
+    case FunctionSwitchPage:
+      fillFunctionSwitchRow(row, index);
+      break;
+#endif
     case ModelSetupPage:
       fillSetupRow(row, index);
       break;
@@ -3942,6 +4361,18 @@ void bluetoothPrepareRioBrowse()
     if (browse.page == Telemetry && (browse.next & JoystickRouteMask) == JoystickRoute) {
       browse.page = UsbJoystickPage;
       browse.next &= ~JoystickRouteMask;
+    } else
+#endif
+#if defined(HELI)
+    if (browse.page == Telemetry && (browse.next & HeliRouteMask) == HeliRoute) {
+      browse.page = HeliPage;
+      browse.next &= ~HeliRouteMask;
+    } else
+#endif
+#if defined(FUNCTION_SWITCHES)
+    if (browse.page == Telemetry && (browse.next & FunctionSwitchRouteMask) == FunctionSwitchRoute) {
+      browse.page = FunctionSwitchPage;
+      browse.next &= ~FunctionSwitchRouteMask;
     } else
 #endif
     if (browse.page == Telemetry && (browse.next & SpecialBrowseRoute) == SpecialBrowseRoute) {
@@ -4158,6 +4589,12 @@ void bluetoothPrepareRioBrowse()
 #endif
 #if defined(USBJ_EX)
                        browse.page == UsbJoystickPage ? joystickPageEnd(browse.first) :
+#endif
+#if defined(HELI)
+                       browse.page == HeliPage ? heliPageEnd(browse.first) :
+#endif
+#if defined(FUNCTION_SWITCHES)
+                       browse.page == FunctionSwitchPage ? fsPageEnd(browse.first) :
 #endif
                        browse.page == ModelSetupPage ? setupPageEnd(browse.first) :
                        browse.page == RfModules ? rfPageEnd(browse.first) :
