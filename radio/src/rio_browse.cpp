@@ -103,15 +103,21 @@ constexpr unsigned MetadataLabel = 0x20, MetadataImage = 0x21;
 constexpr uint8_t SetupEditMarker = 0x30;
 constexpr unsigned SetupThrottle = 0x100, SetupTrims = 0x200, SetupWarnings = 0x300;
 constexpr unsigned SetupSwitches = 0x320, SetupPots = 0x380;
-constexpr unsigned SetupTraceChoices = 0x400, SetupTrimChoices = 0x600;
+constexpr unsigned SetupTraceChoices = 0x400, SetupTrimChoices = 0x600, SetupFeatures = 0x700;
 static_assert(MAX_SWITCHES <= SetupPots - SetupSwitches && MAX_POTS <= SetupTraceChoices - SetupPots);
 static_assert(MIXSRC_LAST_CH < SetupTrimChoices - SetupTraceChoices);
+static_assert(MIXSRC_LAST_TRIM < SetupFeatures - SetupTrimChoices);
 enum SetupField : uint8_t {
   ThrottleReverse = 1, ThrottleTrace, ThrottleTrim, ThrottleTrimSource,
   TrimIncrement, ExtendedTrims, TrimDisplay, HatsSetting,
   DisplayChecklist, InteractiveChecklist, ThrottleWarning, CustomThrottleWarning,
-  ThrottleWarningPosition, SwitchWarning, PotWarningMode, PotWarning
+  ThrottleWarningPosition, SwitchWarning, PotWarningMode, PotWarning,
+  FeatureThemes, FeatureGlobalFunctions, FeatureTrainer,
+  FeatureHeli, FeatureFlightModes, FeatureGlobalVariables, FeatureCurves,
+  FeatureLogicalSwitches, FeatureSpecialFunctions, FeatureLuaScripts,
+  FeatureTelemetry
 };
+static_assert(FeatureTelemetry < 32);
 enum SetupKind : uint8_t { SetupChoice, SetupSource, SetupNumber, SetupReadOnly };
 constexpr uint8_t TimerEditMarker = 0x50;
 constexpr unsigned TimerNameParts = (LEN_TIMER_NAME + 1) / 2;
@@ -1742,11 +1748,49 @@ struct SetupSetting {
   SetupKind kind = SetupChoice;
   const char* const* labels = nullptr;
   unsigned mask = 0xff;
+  int inherited = -1;
 };
 
 constexpr const char* offOn[] = {"Off", "On"};
 constexpr const char* warningPositions[] = {"Off", "Up", "Middle", "Down"};
 constexpr const char* potModes[] = {"Off", "Manual", "Auto"};
+
+#if defined(GUI) && defined(COLORLCD)
+bool setupFeature(unsigned field, SetupSetting& spec, int value = -1)
+{
+  // Read and write the same overrides as the radio's Enabled Features page.
+#define RIO_SETUP_FEATURE(which, title, setting)                            \
+  case which:                                                              \
+    spec = {title, g_model.setting, OVERRIDE_GLOBAL, OVERRIDE_ON,            \
+            SetupChoice, STR_ADCFILTERVALUES, 7u,                           \
+            g_eeGeneral.setting ? OVERRIDE_OFF : OVERRIDE_ON};              \
+    if (value >= OVERRIDE_GLOBAL) g_model.setting = value;                 \
+    return true
+  switch (field) {
+    RIO_SETUP_FEATURE(FeatureThemes, STR_MAIN_MENU_THEMES, radioThemesDisabled);
+    RIO_SETUP_FEATURE(FeatureGlobalFunctions, STR_MENUSPECIALFUNCS, radioGFDisabled);
+    RIO_SETUP_FEATURE(FeatureTrainer, STR_MENUTRAINER, radioTrainerDisabled);
+#if defined(HELI)
+    RIO_SETUP_FEATURE(FeatureHeli, STR_MENUHELISETUP, modelHeliDisabled);
+#endif
+#if defined(FLIGHT_MODES)
+    RIO_SETUP_FEATURE(FeatureFlightModes, STR_MENUFLIGHTMODES, modelFMDisabled);
+#endif
+#if defined(GVARS)
+    RIO_SETUP_FEATURE(FeatureGlobalVariables, STR_MENU_GLOBAL_VARS, modelGVDisabled);
+#endif
+    RIO_SETUP_FEATURE(FeatureCurves, STR_MENUCURVES, modelCurvesDisabled);
+    RIO_SETUP_FEATURE(FeatureLogicalSwitches, STR_MENULOGICALSWITCHES, modelLSDisabled);
+    RIO_SETUP_FEATURE(FeatureSpecialFunctions, STR_MENUCUSTOMFUNC, modelSFDisabled);
+#if defined(LUA_MODEL_SCRIPTS)
+    RIO_SETUP_FEATURE(FeatureLuaScripts, STR_MENUCUSTOMSCRIPTS, modelCustomScriptsDisabled);
+#endif
+    RIO_SETUP_FEATURE(FeatureTelemetry, STR_MENUTELEMETRY, modelTelemetryDisabled);
+    default: return false;
+  }
+#undef RIO_SETUP_FEATURE
+}
+#endif
 
 bool setupSourceAvailable(unsigned field, int source)
 {
@@ -1825,7 +1869,11 @@ bool setupSetting(unsigned field, unsigned index, SetupSetting& spec)
       spec = {getPotLabel(index), !!(g_model.potsWarnEnabled & (1u << index)), 0, 1, SetupChoice, offOn};
       break;
     default:
+#if defined(GUI) && defined(COLORLCD)
+      return setupFeature(field, spec);
+#else
       return false;
+#endif
   }
   return true;
 }
@@ -1842,8 +1890,20 @@ uint16_t setupRevision()
     g_model.displayChecklist, g_model.checklistInteractive, g_model.disableThrottleWarning,
     g_model.enableCustomThrottleWarning, g_model.customThrottleWarningPosition, g_model.potsWarnMode
   };
-  return rowRevision(settings, SetupEditMarker) ^ rowRevision(g_model.switchWarning, SwitchWarning) ^
-         rowRevision(g_model.potsWarnEnabled, PotWarning);
+  const auto model = activeModelId();
+  uint16_t revision = model ^ (model >> 16);
+  revision ^= rowRevision(settings, SetupEditMarker) ^ rowRevision(g_model.switchWarning, SwitchWarning) ^
+              rowRevision(g_model.potsWarnEnabled, PotWarning);
+#if defined(GUI) && defined(COLORLCD)
+  uint8_t features[FeatureTelemetry - FeatureThemes + 1] = {};
+  for (unsigned field = FeatureThemes; field <= FeatureTelemetry; ++field) {
+    SetupSetting spec{};
+    if (setupFeature(field, spec))
+      features[field - FeatureThemes] = spec.value | (spec.inherited << 2);
+  }
+  revision ^= rowRevision(features, FeatureThemes);
+#endif
+  return revision;
 }
 
 uint8_t applySetupEdit(const uint8_t (&request)[7])
@@ -1888,7 +1948,11 @@ uint8_t applySetupEdit(const uint8_t (&request)[7])
         g_model.potsWarnEnabled &= ~(1u << index);
       }
       break;
-    default: return Invalid;
+    default:
+#if defined(GUI) && defined(COLORLCD)
+      if (setupFeature(field, spec, value)) break;
+#endif
+      return Invalid;
   }
   storageDirty(EE_MODEL);
   return Applied;
@@ -1896,6 +1960,7 @@ uint8_t applySetupEdit(const uint8_t (&request)[7])
 
 unsigned setupPageEnd(unsigned first)
 {
+  if (first >= SetupFeatures) return SetupFeatures + FeatureTelemetry - FeatureThemes + 1;
   if (first < SetupThrottle) return 3;
   if (first < SetupTrims) return SetupThrottle + 4;
   if (first < SetupWarnings) return SetupTrims + 4;
@@ -1907,6 +1972,7 @@ unsigned setupPageEnd(unsigned first)
 unsigned setupFieldAt(unsigned row, unsigned& index)
 {
   index = 0;
+  if (row >= SetupFeatures) return FeatureThemes + row - SetupFeatures;
   if (row < SetupTrims) return ThrottleReverse + row - SetupThrottle;
   if (row < SetupWarnings) return TrimIncrement + row - SetupTrims;
   if (row < SetupSwitches) return DisplayChecklist + row - SetupWarnings;
@@ -1922,6 +1988,10 @@ unsigned setupFieldAt(unsigned row, unsigned& index)
 bool setupRowAvailable(unsigned row)
 {
   if (row < SetupThrottle) return row < 3;
+  if (row >= SetupFeatures) {
+    SetupSetting spec{};
+    return setupSetting(FeatureThemes + row - SetupFeatures, 0, spec);
+  }
   if (row >= SetupTrimChoices) return setupSourceAvailable(ThrottleTrimSource, row - SetupTrimChoices);
   if (row >= SetupTraceChoices) return setupSourceAvailable(ThrottleTrace, row - SetupTraceChoices);
   unsigned index;
@@ -1937,7 +2007,7 @@ void fillSetupRow(Row& row, unsigned cursor)
     row.number(cursor);
     return;
   }
-  if (cursor >= SetupTraceChoices) {
+  if (cursor >= SetupTraceChoices && cursor < SetupFeatures) {
     const unsigned source = cursor - (cursor < SetupTrimChoices ? SetupTraceChoices : SetupTrimChoices);
     row.number(source);
     row.add(getSourceString(source));
@@ -1959,6 +2029,7 @@ void fillSetupRow(Row& row, unsigned cursor)
   row.number(spec.mask);
   if (spec.kind == SetupChoice) {
     for (int i = spec.min; i <= spec.max; ++i) row.add(spec.labels[i - spec.min]);
+    if (spec.inherited >= 0) row.add(spec.labels[spec.inherited]);
   } else if (spec.kind == SetupSource) {
     row.add(setupSourceAvailable(field, spec.value) ? getSourceString(spec.value) : "");
   }
