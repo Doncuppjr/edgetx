@@ -4645,6 +4645,174 @@ void fillRow(Row& row, uint8_t page, uint16_t index)
 
 }
 
+namespace {
+
+constexpr uint16_t MovedChoiceLeaseRequest = 0x4d56;
+enum class MovedChoiceScope : uint8_t {
+  None, InputSource, MixSource, LinkedSource, InputSwitch, MixSwitch,
+  LogicalSource, LogicalSwitch, SpecialSource, SpecialSwitch, ModelSwitch
+};
+
+// Keep an independent baseline. Native source pickers and switch warnings
+// continue to own getMovedSource() and getMovedSwitch().
+struct RioMovedChoice {
+  MovedChoiceScope scope = MovedChoiceScope::None;
+  uint32_t model;
+  tmr10ms_t activity, sampled;
+  uint8_t token;
+  bool inverted, primed, pending;
+  int16_t analogs[MAX_ANALOG_INPUTS];
+  swarnstate_t switches;
+  uint8_t positions[MAX_POTS];
+  uint8_t packet[20];
+} movedChoice{};
+
+bool movedChoiceIsSource(MovedChoiceScope scope)
+{
+  return scope == MovedChoiceScope::InputSource || scope == MovedChoiceScope::MixSource ||
+         scope == MovedChoiceScope::LinkedSource || scope == MovedChoiceScope::LogicalSource ||
+         scope == MovedChoiceScope::SpecialSource;
+}
+
+bool availableMovedChoice(const RioMovedChoice& state, int id)
+{
+  switch (state.scope) {
+    case MovedChoiceScope::InputSource: return inputChoiceAvailable(id, false);
+    case MovedChoiceScope::MixSource: return mixChoiceAvailable(id, false);
+    case MovedChoiceScope::LinkedSource: return editorSourceAvailable(id, MIXSRC_FIRST);
+    case MovedChoiceScope::InputSwitch: return inputChoiceAvailable(id, true);
+    case MovedChoiceScope::MixSwitch: return mixChoiceAvailable(id, true);
+    case MovedChoiceScope::LogicalSource: return logicalChoiceAvailable(LogicalSources, id);
+    case MovedChoiceScope::LogicalSwitch:
+      return logicalChoiceAvailable(state.inverted ? LogicalSwitchesNegative : LogicalSwitchesPositive, id);
+    case MovedChoiceScope::SpecialSource: return specialChoiceAvailable(SpecialSources, id);
+    case MovedChoiceScope::SpecialSwitch:
+      return specialChoiceAvailable(state.inverted ? SpecialInvertedSwitches : SpecialSwitches, id);
+    case MovedChoiceScope::ModelSwitch: return browseSwitchAvailable(state.inverted ? -id : id);
+    default: return false;
+  }
+}
+
+void setMovedChoice(tmr10ms_t now)
+{
+  auto scope = MovedChoiceScope::None;
+  bool inverted = false;
+  if ((browse.page == Inputs || browse.page == Mixes) &&
+      (browse.mixQuery & CurveChoiceOffset) == MixChoiceOffset) {
+    if (browse.mixQuery & SwitchChoices)
+      scope = browse.page == Inputs ? MovedChoiceScope::InputSwitch : MovedChoiceScope::MixSwitch;
+    else if (!(browse.page == Inputs || (browse.mixQuery & LinkedSourceChoices)) ||
+             !(browse.mixQuery & TelemetrySourceChoices)) {
+      scope = browse.page == Inputs ? MovedChoiceScope::InputSource :
+          browse.mixQuery & LinkedSourceChoices ? MovedChoiceScope::LinkedSource : MovedChoiceScope::MixSource;
+    }
+  } else if (browse.switchQuery) {
+    scope = MovedChoiceScope::ModelSwitch;
+    inverted = browse.switchQuery & BrowseSwitchInverted;
+  } else if (browse.logicalQuery) {
+    const auto kind = LogicalChoices((browse.logicalQuery >> 10) & 3);
+    if (kind == LogicalSources) scope = MovedChoiceScope::LogicalSource;
+    else if (kind != LogicalFunctions) {
+      scope = MovedChoiceScope::LogicalSwitch;
+      inverted = kind == LogicalSwitchesNegative;
+    }
+  } else if (browse.specialQuery && (browse.specialQuery & SpecialFileQuery) != SpecialFileQuery) {
+    const auto kind = SpecialChoices((browse.specialQuery >> 9) & 7);
+    if (kind == SpecialSources) scope = MovedChoiceScope::SpecialSource;
+    else if (kind == SpecialSwitches || kind == SpecialInvertedSwitches) {
+      scope = MovedChoiceScope::SpecialSwitch;
+      inverted = kind == SpecialInvertedSwitches;
+    }
+  }
+  movedChoice.scope = scope;
+  movedChoice.inverted = inverted;
+  movedChoice.token = browse.token;
+  movedChoice.model = scope == MovedChoiceScope::None ? 0 : activeModelId();
+  movedChoice.activity = now;
+  movedChoice.sampled = now;
+  movedChoice.primed = movedChoice.pending = false;
+}
+
+void prepareMovedChoice(tmr10ms_t now)
+{
+  auto& state = movedChoice;
+  if (state.scope == MovedChoiceScope::None) return;
+  if (tmr10ms_t(now - state.activity) > 600 || state.model != activeModelId()) {
+    state.scope = MovedChoiceScope::None;
+    return;
+  }
+  if (tmr10ms_t(now - state.sampled) < 5) return;
+  state.sampled = now;
+  const bool source = movedChoiceIsSource(state.scope);
+  int detected = 0;
+  // ADC is calibrated in EdgeTX units. Accumulate slow knob moves and ignore
+  // stick jitter until they cross the same threshold as the onboard picker.
+  int distance = (2 * RESX) / XPOTS_MULTIPOS_COUNT;
+  if (source) {
+    const unsigned flex = adcGetInputOffset(ADC_INPUT_FLEX);
+    for (unsigned i = 0; i < MAX_ANALOG_INPUTS; ++i) {
+      const int value = calibratedAnalogs[i];
+      const int delta = abs(value - state.analogs[i]);
+      if (!state.primed) state.analogs[i] = value;
+      else if (delta > distance) {
+        const int id = i >= flex ? MIXSRC_FIRST_POT + i - flex
+                                 : MIXSRC_FIRST_STICK + inputMappingConvertMode(i);
+        if (availableMovedChoice(state, id)) {
+          detected = id;
+          distance = delta;
+        }
+      }
+    }
+    if (detected) memcpy(state.analogs, calibratedAnalogs, sizeof(state.analogs));
+  }
+
+  swarnstate_t current = 0;
+  for (unsigned i = 0; i < switchGetMaxAllSwitches(); ++i) {
+    if (!SWITCH_EXISTS(i)) continue;
+#if defined(FUNCTION_SWITCHES)
+    const unsigned next = switchIsCustomSwitch(i) ? (g_model.cfsState(i) ? 3 : 1)
+                        : (RESX + getValue(MIXSRC_FIRST_SWITCH + i)) / RESX + 1;
+#else
+    const unsigned next = (RESX + getValue(MIXSRC_FIRST_SWITCH + i)) / RESX + 1;
+#endif
+    current |= swarnstate_t(next) << (i * 2);
+    if (!state.primed || next == ((state.switches >> (i * 2)) & 3)) continue;
+    const int id = source ? MIXSRC_FIRST_SWITCH + i : i * 3 + next;
+    if (availableMovedChoice(state, id)) detected = id;
+  }
+  state.switches = current;
+  if (!source) {
+    for (unsigned i = 0; i < MAX_POTS; ++i) {
+      if (!IS_POT_MULTIPOS(i)) continue;
+      const auto next = getXPotPosition(i);
+      if (state.primed && next != state.positions[i]) {
+        const int id = SWSRC_FIRST_MULTIPOS_SWITCH + i * XPOTS_MULTIPOS_COUNT + next;
+        if (availableMovedChoice(state, id)) detected = id;
+      }
+      state.positions[i] = next;
+    }
+  }
+  state.primed = true;
+  if (detected) {
+    const int value = state.inverted ? -detected : detected;
+    const char* label = source ? getSourceString(value) : getSwitchPositionName(value);
+    memset(state.packet, 0, sizeof(state.packet));
+    state.packet[0] = 1;
+    state.packet[1] = 28;
+    state.packet[2] = state.token;
+    state.packet[4] = uint8_t(value);
+    state.packet[5] = uint16_t(value) >> 8;
+    Row name;
+    name.add(label, sizeof(state.packet) - 6);
+    state.packet[3] = name.bytes[0];
+    memcpy(state.packet + 6, name.bytes + 1, name.bytes[0]);
+    state.pending = name.bytes[0] != 0;
+  }
+  if (state.pending && bluetoothQueueRioLive(state.packet)) state.pending = false;
+}
+
+}  // namespace
+
 void bluetoothPrepareRioBrowse()
 {
   uint32_t request;
@@ -4681,7 +4849,11 @@ void bluetoothPrepareRioBrowse()
     }
     if (bluetoothQueueRioBrowse(clock)) clockPending = false;
   }
-  if (bluetoothTakeRioBrowseRequest(request)) {
+  const bool haveRequest = bluetoothTakeRioBrowseRequest(request);
+  if (haveRequest && (request >> 8) == (uint32_t(MovedChoiceLeaseRequest) << 8)) {
+    if (movedChoice.scope != MovedChoiceScope::None && uint8_t(request) == movedChoice.token)
+      movedChoice.activity = now;
+  } else if (haveRequest) {
     browse = {};
     browse.token = request;
     browse.page = request >> 8;
@@ -4912,7 +5084,9 @@ void bluetoothPrepareRioBrowse()
     } else {
       previewSlot = -1;
     }
+    setMovedChoice(now);
   }
+  prepareMovedChoice(now);
   prepareSensorLive(now);
   if (!browse.page) {
     prepareRuleLive(now);
