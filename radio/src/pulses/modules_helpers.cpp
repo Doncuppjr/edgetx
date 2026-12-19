@@ -113,7 +113,7 @@ uint8_t getMaxRxNum(uint8_t idx)
   return MAX_RXNUM;
 }
 
-void setModuleType(uint8_t moduleIdx, uint8_t moduleType)
+void setModuleType(uint8_t moduleIdx, uint8_t moduleType, bool restartDriver)
 {
   ModuleData & moduleData = g_model.moduleData[moduleIdx];
   memclear(&moduleData, sizeof(ModuleData));
@@ -130,7 +130,7 @@ void setModuleType(uint8_t moduleIdx, uint8_t moduleType)
     resetAfhds3Options(moduleIdx);
   } 
   else if (moduleData.type == MODULE_TYPE_LEMON_DSMP) {
-    restartModule(moduleIdx);  // Restart DSMP when switching to it (example PPM->DSMP)
+    if (restartDriver) restartModule(moduleIdx);  // Restart DSMP when switching to it (example PPM->DSMP)
   }
   else
     resetAccessAuthenticationCount();

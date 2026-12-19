@@ -20,6 +20,10 @@
 #include "os/time.h"
 #include "telemetry/telemetry_sensors.h"
 #include "mixes.h"
+#include "mixer_scheduler.h"
+#if defined(CROSSFIRE)
+#include "telemetry/crossfire.h"
+#endif
 #include "pulses/modules_helpers.h"
 #include "tasks/mixer_task.h"
 #include "rio_model_files.h"
@@ -30,7 +34,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage, RfModules };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -65,6 +69,19 @@ constexpr uint16_t TimerBrowseRoute = GVarBrowseRoute | 0x0200;
 // Logical-switch detail requests use a low slot index and never set bit 11.
 constexpr uint16_t SetupBrowseRoute = 0x9800;
 constexpr uint16_t SetupRouteMask = 0xf800;
+// A logical-switch browse uses bit 12. With no query flags set, bit 11
+// cannot be part of its row index, so this range is available to RF.
+constexpr uint16_t RfBrowseRoute = 0x1800;
+constexpr uint8_t RfEditMarker = 0x31;
+constexpr unsigned RfInternalSpec = 0x100, RfExternalSpec = 0x140;
+constexpr unsigned RfInternalTypes = 0x300, RfExternalTypes = 0x340, RfArmingSwitches = 0x400;
+enum RfField : uint8_t {
+  RfMode = 1, RfProtocol, RfFirstChannel, RfLastChannel, RfReceiverId,
+  RfFailsafe, RfPpmLength, RfPpmDelay, RfPpmPolarity, RfSbusRate,
+  RfSbusInversion, RfCrsfBaud, RfCrsfArming, RfCrsfSwitch, RfGhostRaw,
+  RfR9mPower, RfInternalBaud,
+  RfFieldCount
+};
 constexpr uint8_t SetupEditMarker = 0x30;
 constexpr unsigned SetupThrottle = 0x100, SetupTrims = 0x200, SetupWarnings = 0x300;
 constexpr unsigned SetupSwitches = 0x320, SetupPots = 0x380;
@@ -77,7 +94,7 @@ enum SetupField : uint8_t {
   DisplayChecklist, InteractiveChecklist, ThrottleWarning, CustomThrottleWarning,
   ThrottleWarningPosition, SwitchWarning, PotWarningMode, PotWarning
 };
-enum SetupKind : uint8_t { SetupChoice, SetupSource, SetupNumber };
+enum SetupKind : uint8_t { SetupChoice, SetupSource, SetupNumber, SetupReadOnly };
 constexpr uint8_t TimerEditMarker = 0x50;
 constexpr unsigned TimerNameParts = (LEN_TIMER_NAME + 1) / 2;
 enum TimerField : uint8_t {
@@ -1929,12 +1946,341 @@ void fillSetupRow(Row& row, unsigned cursor)
   }
 }
 
+bool hasRfBay(unsigned slot)
+{
+#if defined(HARDWARE_INTERNAL_MODULE)
+  if (slot == 0) return true;
+#endif
+#if defined(HARDWARE_EXTERNAL_MODULE)
+  if (slot == 1) return true;
+#endif
+  return false;
+}
+
+unsigned rfModule(unsigned slot) { return slot ? EXTERNAL_MODULE : INTERNAL_MODULE; }
+
+bool rfTypeAvailable(unsigned slot, unsigned type)
+{
+  if (!hasRfBay(slot) || type >= MODULE_TYPE_COUNT) return false;
+  return type == MODULE_TYPE_NONE ||
+         (slot == 0 ? isInternalModuleAvailable(type) : isExternalModuleAvailable(type));
+}
+
+bool rfArmingSwitchAvailable(int value)
+{
+  return value >= SWSRC_FIRST && value <= SWSRC_LAST && isSwitchAvailableForArming(value);
+}
+
+bool rfFieldSpec(unsigned slot, unsigned field, SetupSetting& spec)
+{
+  if (!hasRfBay(slot)) return false;
+  const auto bay = rfModule(slot);
+  const auto& md = g_model.moduleData[bay];
+  const auto choice = [&](const char* label, int value, int minimum, int maximum,
+                          const char* const* labels) {
+    spec = {label, value, minimum, maximum, SetupChoice, labels};
+  };
+  const auto number = [&](const char* label, int value, int minimum, int maximum, unsigned step = 1) {
+    spec = {label, value, minimum, maximum, SetupNumber, nullptr, step};
+  };
+  if (field == RfMode) {
+    spec = {"Mode", md.type, 0, MODULE_TYPE_MAX, SetupSource};
+    return true;
+  }
+  if (isModuleNone(bay)) return false;
+  switch (field) {
+    case RfProtocol:
+      if (isModuleXJT(bay))
+        choice("Protocol", md.subType, MODULE_SUBTYPE_PXX1_ACCST_D16, MODULE_SUBTYPE_PXX1_LAST, STR_XJT_ACCST_RF_PROTOCOLS);
+      else if (isModuleDSM2(bay))
+        choice("Protocol", md.subType, DSM2_PROTO_LP45, DSM2_PROTO_DSMX, STR_DSM_PROTOCOLS);
+#if defined(SBUS)
+      else if (isModuleSBUS(bay))
+        choice("Telemetry", md.subType, SBUS_PROTO_TLM_NONE, SBUS_PROTO_TLM_SPORT, STR_SBUS_PROTOCOLS);
+#endif
+#if defined(PPM)
+      else if (isModulePPM(bay))
+        choice("Telemetry", md.subType, PPM_PROTO_TLM_NONE, PPM_PROTO_TLM_SPORT, STR_PPM_PROTOCOLS);
+#endif
+      else if (isModuleR9MNonAccess(bay))
+        choice("Region", md.subType, MODULE_SUBTYPE_R9M_FCC, MODULE_SUBTYPE_R9M_LAST, STR_R9M_REGION);
+#if defined(PXX2)
+      else if (isModuleISRM(bay))
+        choice("Protocol", md.subType, MODULE_SUBTYPE_ISRM_PXX2_ACCESS, MODULE_SUBTYPE_ISRM_PXX2_ACCST_D16, STR_ISRM_RF_PROTOCOLS);
+#endif
+      else return false;
+      break;
+    case RfFirstChannel:
+      if (isModuleDSMP(bay)) return false;
+      number("First channel", md.channelsStart + 1, 1, MAX_OUTPUT_CHANNELS - sentModuleChannels(bay) + 1);
+      break;
+    case RfLastChannel: {
+      const int first = md.channelsStart, last = first + sentModuleChannels(bay);
+      int minimum = minModuleChannels(bay);
+      int maximum = std::min<int>(MAX_OUTPUT_CHANNELS - first, maxModuleChannels(bay));
+      if (isModulePXX2(bay)) {
+        while (minimum <= maximum && !isPxx2IsrmChannelsCountAllowed(minimum - 8)) ++minimum;
+        while (maximum >= minimum && !isPxx2IsrmChannelsCountAllowed(maximum - 8)) --maximum;
+      }
+      if (minimum >= maximum) {
+        spec = {"Last channel", last, last, last, SetupReadOnly};
+      } else {
+        number("Last channel", last, first + minimum, first + maximum);
+      }
+      spec.mask = isModulePXX2(bay) ? 8 : 1;
+      break;
+    }
+    case RfReceiverId:
+      if (!isModuleModelIndexAvailable(bay)) return false;
+      number("Receiver number", g_model.header.modelId[bay], 0, getMaxRxNum(bay));
+      break;
+    case RfFailsafe:
+      if (!isModuleFailsafeAvailable(bay)) return false;
+      choice("Failsafe", md.failsafeMode, 0, FAILSAFE_LAST, STR_VFAILSAFE);
+      break;
+#if defined(PPM)
+    case RfPpmLength:
+      if (!isModulePPM(bay)) return false;
+      number("PPM frame length", md.ppm.frameLength * PPM_STEP_SIZE + PPM_DEF_PERIOD,
+             125, 35 * PPM_STEP_SIZE + PPM_DEF_PERIOD, PPM_STEP_SIZE);
+      break;
+    case RfPpmDelay:
+      if (!isModulePPM(bay)) return false;
+      number("PPM pulse delay", md.ppm.delay * 50 + 300, 100, 800, 50);
+      break;
+    case RfPpmPolarity:
+      if (!isModulePPM(bay)) return false;
+      choice("PPM polarity", md.ppm.pulsePol, 0, 1, STR_PPM_POL);
+      break;
+#endif
+#if defined(SBUS)
+    case RfSbusRate:
+      if (!isModuleSBUS(bay)) return false;
+      number("SBUS refresh period", md.sbus.refreshRate * SBUS_STEPSIZE + SBUS_DEF_PERIOD,
+             SBUS_MIN_PERIOD, SBUS_MAX_PERIOD, SBUS_STEPSIZE);
+      break;
+    case RfSbusInversion:
+      if (!isModuleSBUS(bay)) return false;
+      choice("SBUS inversion", md.sbus.noninverted, 0, 1, STR_SBUS_INVERSION_VALUES);
+      break;
+#endif
+#if defined(CROSSFIRE)
+    case RfCrsfBaud:
+      if (!isModuleCrossfire(bay) || slot != 1) return false;
+      choice("External module baud", CROSSFIRE_STORE_TO_INDEX(md.crsf.telemetryBaudrate),
+             0, CROSSFIRE_MAX_EXTERNAL_BAUDRATE, STR_CRSF_BAUDRATE);
+      break;
+#if defined(HARDWARE_INTERNAL_MODULE)
+    case RfInternalBaud:
+      if (!isModuleCrossfire(bay) || slot != 0) return false;
+      spec = {"Internal baud (radio hardware)", int(CROSSFIRE_BAUDRATES[
+                CROSSFIRE_STORE_TO_INDEX(g_eeGeneral.internalModuleBaudrate)]), 0, 0, SetupReadOnly};
+      break;
+#endif
+    case RfCrsfArming:
+      if (!isModuleCrossfire(bay) || !CRSF_ELRS_MIN_VER(bay, 4, 0)) return false;
+      choice("Arming mode", md.crsf.crsfArmingMode, ARMING_MODE_CH5, ARMING_MODE_SWITCH, STR_CRSF_ARMING_MODES);
+      break;
+    case RfCrsfSwitch:
+      if (!isModuleCrossfire(bay) || !CRSF_ELRS_MIN_VER(bay, 4, 0) ||
+          md.crsf.crsfArmingMode != ARMING_MODE_SWITCH) return false;
+      spec = {"Arming switch", md.crsf.crsfArmingTrigger, SWSRC_FIRST, SWSRC_LAST, SetupSource};
+      break;
+#endif
+    case RfGhostRaw:
+      if (!isModuleGhost(bay)) return false;
+      choice("Raw 12-bit channels", md.ghost.raw12bits, 0, 1, offOn);
+      break;
+    case RfR9mPower:
+      if (!isModuleR9MNonAccess(bay)) return false;
+      if (isModuleR9M_LBT(bay))
+        choice("RF power", md.pxx.power, 0, R9M_LBT_POWER_MAX, STR_R9M_LBT_POWER_VALUES);
+      else choice("RF power", md.pxx.power, 0, R9M_FCC_POWER_MAX, STR_R9M_FCC_POWER_VALUES);
+      break;
+    default:
+      return false;
+  }
+  return true;
+}
+
+uint16_t rfRevision(unsigned slot)
+{
+  const auto bay = rfModule(slot);
+  const uint8_t metadata[] = {uint8_t(g_model.header.modelId[bay]), g_model.trainerData.mode,
+                            uint8_t(g_model.moduleData[rfModule(slot ^ 1)].type)};
+  return rowRevision(g_model.moduleData[bay], slot) ^ rowRevision(metadata, RfEditMarker);
+}
+
+uint8_t applyRfEdit(const uint8_t (&request)[7])
+{
+  const unsigned slot = request[6], field = request[2] & 0x1f;
+  const uint16_t revision = request[4] | uint16_t(request[5]) << 8;
+  const unsigned packed = request[3] | (unsigned(request[2] >> 5) << 8);
+  const int value = (packed & 0x400) ? int(packed) - 0x800 : int(packed);
+  if (!hasRfBay(slot)) return Invalid;
+  const auto bay = rfModule(slot);
+  {
+    MixerExclusion lock;
+    uint8_t metric;
+    if (modelMayBeLive() || getModuleMode(bay) != MODULE_MODE_NORMAL ||
+        getRioRfLink(bay, metric) != RioRfNoMetric) return Live;
+    if (revision != rfRevision(slot)) return Stale;
+    SetupSetting spec{};
+    if (!rfFieldSpec(slot, field, spec) || spec.kind == SetupReadOnly ||
+        value < spec.min || value > spec.max) return Invalid;
+    if (spec.value == value) return Applied;
+    if (spec.kind == SetupNumber && field != RfLastChannel && (value - spec.min) % spec.mask) return Invalid;
+    auto& md = g_model.moduleData[bay];
+    switch (field) {
+      case RfMode:
+        if (!rfTypeAvailable(slot, value)) return Invalid;
+        if (value == MODULE_TYPE_LEMON_DSMP && !restartModuleAsync(bay, 10)) return SaveFailed;
+        setModuleType(bay, value, false);
+        noteRioRfLink(bay, RioRfNoMetric, 0);
+        break;
+      case RfProtocol:
+        if (isModuleXJT(bay)) {
+          md.channelsStart = 0;
+          md.channelsCount = defaultModuleChannels_M8(bay);
+        }
+        md.subType = value;
+        break;
+      case RfFirstChannel:
+        md.channelsStart = value - 1;
+        break;
+      case RfLastChannel: {
+        const int count = value - md.channelsStart - 8;
+        if (isModulePXX2(bay) && !isPxx2IsrmChannelsCountAllowed(count)) return Invalid;
+        md.channelsCount = count;
+        if (isModulePPM(bay)) setDefaultPpmFrameLength(bay);
+        break;
+      }
+      case RfReceiverId:
+        g_model.header.modelId[bay] = value;
+#if defined(CROSSFIRE)
+        if (isModuleCrossfire(bay)) moduleState[bay].counter = CRSF_FRAME_MODELID;
+#endif
+        break;
+      case RfFailsafe: md.failsafeMode = value; break;
+      case RfPpmLength: md.ppm.frameLength = (value - PPM_DEF_PERIOD) / PPM_STEP_SIZE; break;
+      case RfPpmDelay: md.ppm.delay = (value - 300) / 50; break;
+      case RfPpmPolarity: md.ppm.pulsePol = value; break;
+      case RfSbusRate: md.sbus.refreshRate = (value - SBUS_DEF_PERIOD) / SBUS_STEPSIZE; break;
+      case RfSbusInversion: md.sbus.noninverted = value; break;
+#if defined(CROSSFIRE)
+      case RfCrsfBaud:
+        if (!restartModuleAsync(bay, 10)) return SaveFailed;
+        md.crsf.telemetryBaudrate = CROSSFIRE_INDEX_TO_STORE(value);
+        break;
+      case RfCrsfArming: md.crsf.crsfArmingMode = value; break;
+      case RfCrsfSwitch:
+        if (!rfArmingSwitchAvailable(value)) return Invalid;
+        md.crsf.crsfArmingTrigger = value;
+        break;
+#endif
+      case RfGhostRaw: md.ghost.raw12bits = value; break;
+      case RfR9mPower: md.pxx.power = value; break;
+      default: return Invalid;
+    }
+    if (field == RfMode || field == RfProtocol || field == RfR9mPower) {
+      if (!isModuleNone(bay)) {
+        md.channelsCount = limit<int>(minModuleChannels(bay), md.getChannelsCount(), maxModuleChannels(bay)) - 8;
+        md.channelsStart = std::min<int>(md.channelsStart, MAX_OUTPUT_CHANNELS - sentModuleChannels(bay));
+      }
+    }
+    pulsesModuleSettingsUpdate(bay);
+    storageDirty(EE_MODEL);
+  }
+  if (field == RfReceiverId) modelCellManager.updateCurrentModelCell();
+  return Applied;
+}
+
+unsigned rfPageEnd(unsigned first)
+{
+  if (first < RfInternalSpec) return 2;
+  if (first < RfExternalSpec) return RfInternalSpec + RfFieldCount;
+  if (first < RfInternalTypes) return RfExternalSpec + RfFieldCount;
+  if (first < RfExternalTypes) return RfInternalTypes + MODULE_TYPE_COUNT;
+  if (first < RfArmingSwitches) return RfExternalTypes + MODULE_TYPE_COUNT;
+  return RfArmingSwitches + 2 * SWSRC_LAST + 1;
+}
+
+int rfSwitchChoice(unsigned cursor)
+{
+  const int index = cursor - RfArmingSwitches;
+  return index <= SWSRC_LAST ? index : SWSRC_LAST - index;
+}
+
+bool rfRowAvailable(unsigned cursor)
+{
+  if (cursor < RfInternalSpec) return hasRfBay(cursor);
+  if (cursor >= RfArmingSwitches) return rfArmingSwitchAvailable(rfSwitchChoice(cursor));
+  if (cursor >= RfInternalTypes) {
+    const bool external = cursor >= RfExternalTypes;
+    return rfTypeAvailable(external, cursor - (external ? RfExternalTypes : RfInternalTypes));
+  }
+  const bool external = cursor >= RfExternalSpec;
+  SetupSetting spec{};
+  return rfFieldSpec(external, cursor - (external ? RfExternalSpec : RfInternalSpec), spec);
+}
+
+void fillRfRow(Row& row, unsigned cursor)
+{
+  if (cursor < RfInternalSpec) {
+    row.number(cursor);
+    return;
+  }
+  if (cursor >= RfArmingSwitches) {
+    const int value = rfSwitchChoice(cursor);
+    row.signedNumber(value);
+    row.add(value ? getSwitchPositionName(value) : "None", 40);
+    return;
+  }
+  if (cursor >= RfInternalTypes) {
+    const auto type = cursor - (cursor >= RfExternalTypes ? RfExternalTypes : RfInternalTypes);
+    row.number(type);
+    row.add(STR_MODULE_PROTOCOLS[type], 40);
+    return;
+  }
+  const unsigned slot = cursor >= RfExternalSpec;
+  const unsigned field = cursor - (slot ? RfExternalSpec : RfInternalSpec);
+  SetupSetting spec{};
+  if (!rfFieldSpec(slot, field, spec)) return;
+  row.number(field);
+  row.number(slot);
+  row.number(rfRevision(slot));
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.signedNumber(spec.value);
+  row.add(spec.label, 40);
+  row.number(spec.kind);
+  row.signedNumber(spec.min);
+  row.signedNumber(spec.max);
+  row.number(spec.mask);
+  if (spec.kind == SetupChoice) {
+    for (int i = spec.min; i <= spec.max; ++i) row.add(spec.labels[i - spec.min], 40);
+  } else if (field == RfMode) {
+    row.add(spec.value < MODULE_TYPE_COUNT ? STR_MODULE_PROTOCOLS[spec.value] : "", 40);
+    row.number(slot ? RfExternalTypes : RfInternalTypes);
+  } else if (field == RfCrsfSwitch) {
+    row.add(spec.value ? getSwitchPositionName(spec.value) : "None", 40);
+    row.number(RfArmingSwitches);
+  } else if (field == RfPpmLength || field == RfSbusRate) {
+    row.add("0.1 ms");
+  } else if (field == RfPpmDelay) {
+    row.add("µs");
+  } else if (field == RfInternalBaud) {
+    row.add("baud");
+  }
+}
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
 #if defined(GVARS)
   if (request[0] == 0xff && (request[1] & 0xf0) == GVarEditMarker)
     return applyGVarEdit(request);
 #endif
+  if (request[0] == 0xff && request[1] == RfEditMarker)
+    return applyRfEdit(request);
   if (request[0] == 0xff && request[1] == SetupEditMarker)
     return applySetupEdit(request);
   if (request[0] == 0xff && (request[1] & 0xf0) == TimerEditMarker)
@@ -2080,6 +2426,7 @@ bool rowAvailable(uint8_t page, uint16_t index)
     case Telemetry: return g_model.telemetrySensors[index].isAvailable();
     case Curves: return validCurve(index);
     case ModelSetupPage: return setupRowAvailable(index);
+    case RfModules: return rfRowAvailable(index);
     default: return true;
   }
 }
@@ -2435,6 +2782,30 @@ void fillLogicalChoice(Row& row, LogicalChoices kind, unsigned index)
 void prepareRuleLive(tmr10ms_t now)
 {
   if (!ruleLivePage || activeModelId() != ruleLiveModel || tmr10ms_t(now - ruleLiveSent) < 20) return;
+  if (ruleLivePage == RfModules) {
+    uint8_t packet[20] = {1, 20};
+    for (unsigned i = 0; i < 4; ++i) packet[2 + i] = ruleLiveModel >> (8 * i);
+    if (!mixerTaskTryLock()) return;
+    for (unsigned slot = 0; slot < 2; ++slot) {
+      if (!hasRfBay(slot)) continue;
+      const auto bay = rfModule(slot);
+      auto* status = packet + 6 + 7 * slot;
+      const auto& md = g_model.moduleData[bay];
+      const auto driver = pulsesGetModuleDriver(bay);
+      const auto period = md.type ? mixerSchedulerGetPeriod(bay) : 0;
+      status[0] = md.type;
+      status[1] = getModuleMode(bay);
+      status[2] = (driver->drv && driver->ctx ? 1 : 0) |
+                  (isModuleCrossfire(bay) || isModuleUsingSport(bay, md.type) ? 2 : 0) |
+                  (isModuleCrossfire(bay) && isModuleELRS(bay) ? 4 : 0);
+      status[3] = period;
+      status[4] = period >> 8;
+      if (md.type) status[5] = getRioRfLink(bay, status[6]);
+    }
+    mixerTaskUnlock();
+    if (bluetoothQueueRioLive(packet)) ruleLiveSent = now;
+    return;
+  }
   if (ruleLivePage == TimerPage) {
     uint8_t packet[20] = {1, 19};
     for (unsigned i = 0; i < 4; ++i) packet[2 + i] = ruleLiveModel >> (8 * i);
@@ -2726,6 +3097,9 @@ void fillRow(Row& row, uint8_t page, uint16_t index)
       break;
     }
 #endif
+    case RfModules:
+      fillRfRow(row, index);
+      break;
     case ModelSetupPage:
       fillSetupRow(row, index);
       break;
@@ -2877,6 +3251,9 @@ void bluetoothPrepareRioBrowse()
     if (browse.page == Telemetry && (browse.next & SpecialBrowseRoute) == SpecialBrowseRoute) {
       browse.page = SpecialFunctions;
       browse.next &= ~SpecialBrowseRoute;
+    } else if (browse.page == Telemetry && (browse.next & SetupRouteMask) == RfBrowseRoute) {
+      browse.page = RfModules;
+      browse.next &= ~RfBrowseRoute;
     } else if (browse.page == Telemetry && (browse.next & SetupRouteMask) == SetupBrowseRoute) {
       browse.page = ModelSetupPage;
       browse.next &= ~SetupBrowseRoute;
@@ -2899,7 +3276,7 @@ void bluetoothPrepareRioBrowse()
       browse.next &= ~FlightBrowseRoute;
     }
     ruleLivePage = browse.page == LogicalSwitches || browse.page == SpecialFunctions ||
-                   browse.page == TimerPage ? browse.page : 0;
+                   browse.page == TimerPage || browse.page == RfModules ? browse.page : 0;
     if (ruleLivePage) ruleLiveModel = activeModelId();
     if (browse.page != SpecialFunctions) specialFocus = -1;
     browse.started = now;
@@ -3075,6 +3452,7 @@ void bluetoothPrepareRioBrowse()
   const bool switchChoices = browse.switchQuery != 0;
   const auto switchChoice = [&](unsigned index) { return (browse.switchQuery & BrowseSwitchInverted) ? -int(index) : int(index); };
   const unsigned end = browse.page == ModelSetupPage ? setupPageEnd(browse.first) :
+                       browse.page == RfModules ? rfPageEnd(browse.first) :
                        switchChoices ? unsigned(SWSRC_LAST_IN_MIXES) + 1 :
                        specialFileChoices ? specialFiles.count :
                        specialChoices ? specialChoiceEnd(specialKind) : logicalChoices ? logicalChoiceEnd(logicalKind) : sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)

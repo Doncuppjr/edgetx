@@ -789,6 +789,6 @@ inline void resetAfhds2AOptions(uint8_t moduleIdx)
 #endif
 }
 
-extern void setModuleType(uint8_t moduleIdx, uint8_t moduleType);
+extern void setModuleType(uint8_t moduleIdx, uint8_t moduleType, bool restartDriver = true);
 
 extern bool isExternalAntennaEnabled();
