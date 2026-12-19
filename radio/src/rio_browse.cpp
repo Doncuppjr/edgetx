@@ -29,7 +29,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModes };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -46,6 +46,16 @@ constexpr uint8_t SensorFieldEdit = 0x20;
 constexpr uint16_t CurveBrowseRoute = 0x2000;
 constexpr uint16_t LogicalBrowseRoute = 0x1000;
 constexpr uint16_t SpecialBrowseRoute = CurveBrowseRoute | LogicalBrowseRoute;
+constexpr uint16_t FlightBrowseRoute = 0x0800;
+constexpr uint16_t FlightInverted = 0x0400;
+constexpr uint16_t FlightTrimQuery = 0xc000;
+constexpr uint8_t FlightEditMarker = 0x60;
+constexpr uint32_t FlightRevisionMask = 0x3ffffu;
+constexpr int FlightSwitch = 1, FlightFadeIn = 2, FlightFadeOut = 3;
+constexpr int FlightTrimMode = 8, FlightTrimValue = 16, FlightName = 32;
+constexpr unsigned FlightNameParts = (LEN_FLIGHT_MODE_NAME + 1) / 2;
+static_assert(MAX_FLIGHT_MODES <= 16 && MAX_TRIMS <= 8);
+
 constexpr uint16_t SpecialChoiceQuery = 0x4000;
 constexpr uint16_t SpecialFileQuery = 0xc000;
 constexpr uint16_t SpecialChoiceIndex = 0x01ff;
@@ -188,6 +198,7 @@ struct Browse {
   uint16_t sensorQuery = 0;
   uint16_t logicalQuery = 0;
   uint16_t specialQuery = 0;
+  uint16_t flightQuery = 0;
   uint16_t first = 0;
 };
 
@@ -340,10 +351,10 @@ bool inputNameStage(InputField field)
 }
 
 uint8_t applyLineName(char* name, unsigned limit, uint8_t slot, uint8_t command,
-                      unsigned part, uint16_t value, uint32_t revision)
+                      unsigned part, uint16_t value, uint32_t revision, unsigned parts = 3)
 {
   static struct {
-    char text[6];
+    char text[2 * FlightNameParts > 6 ? 2 * FlightNameParts : 6];
     uint32_t revision;
     tmr10ms_t started;
     uint8_t slot;
@@ -361,7 +372,7 @@ uint8_t applyLineName(char* name, unsigned limit, uint8_t slot, uint8_t command,
   }
   draft.text[part * 2] = value & 0xff;
   draft.text[part * 2 + 1] = value >> 8;
-  if (part < 2) {
+  if (part + 1 < parts) {
     draft.next = command + 1;
     return Applied;
   }
@@ -1463,8 +1474,59 @@ uint8_t applySpecialEdit(const uint8_t (&request)[7])
   return Applied;
 }
 
+bool flightSwitchAvailable(int value)
+{
+  return value >= SWSRC_FIRST_IN_MIXES && value <= SWSRC_LAST_IN_MIXES &&
+         isSwitchAvailableInMixes(value);
+}
+
+uint8_t applyFlightEdit(const uint8_t (&request)[7])
+{
+  const unsigned slot = request[1] & 0xf;
+  const int field = request[2] & 0x3f;
+  const uint32_t revision = uint32_t(request[4]) | uint32_t(request[5]) << 8 |
+                            uint32_t(request[2] >> 6) << 16;
+  const int value = int16_t(uint16_t(request[3]) | uint16_t(request[6]) << 8);
+  MixerExclusion lock;
+  if (modelMayBeLive()) return Live;
+  if (!modelFMEnabled() || slot >= MAX_FLIGHT_MODES) return Invalid;
+  auto& mode = *flightModeAddress(slot);
+  if ((rowRevision(mode, slot) & FlightRevisionMask) != revision) return Stale;
+  auto updated = mode;
+  if (field >= FlightName && field < FlightName + int(FlightNameParts)) {
+    const unsigned part = field - FlightName;
+    const auto result = applyLineName(updated.name, LEN_FLIGHT_MODE_NAME, slot, 0xc0 | part,
+                                      part, uint16_t(value), revision, FlightNameParts);
+    if (result != Applied) return result;
+  } else if (field == FlightSwitch) {
+    if (!slot || !flightSwitchAvailable(value)) return Invalid;
+    updated.swtch = value;
+  } else if (field == FlightFadeIn || field == FlightFadeOut) {
+    if (value < 0 || value > DELAY_MAX) return Invalid;
+    if (field == FlightFadeIn) updated.fadeIn = value;
+    else updated.fadeOut = value;
+  } else if (field >= FlightTrimMode && field < FlightTrimMode + keysGetMaxTrims()) {
+    const unsigned trim = field - FlightTrimMode;
+    if (!isFlightTrimModeAvailable(slot, trim, value)) return Invalid;
+    updated.trim[trim].mode = value;
+  } else if (field >= FlightTrimValue && field < FlightTrimValue + keysGetMaxTrims()) {
+    auto& trim = updated.trim[field - FlightTrimValue];
+    if (!isFlightTrimValueEditable(slot, trim.mode) || abs(value) > flightTrimLimit()) return Invalid;
+    trim.value = value;
+  } else {
+    return Invalid;
+  }
+  if (memcmp(&mode, &updated, sizeof(mode))) {
+    mode = updated;
+    storageDirty(EE_MODEL);
+  }
+  return Applied;
+}
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
+  if (request[0] == 0xff && (request[1] & 0xf0) == FlightEditMarker)
+    return applyFlightEdit(request);
   if (request[0] == 0xff && (request[1] & 0xf0) == SpecialEdit)
     return applySpecialEdit(request);
   if (request[0] == 0xff && (request[1] & 0xe0) == LogicalEdit)
@@ -1537,6 +1599,9 @@ uint8_t applyAndSaveEdit(const uint8_t (&request)[7])
   if (!sdMounted() || usbPluggedInStorageMode()) return StorageUnavailable;
   const auto result = applyEdit(request);
   if (result != Applied || !(storageDirtyMsk & EE_MODEL)) return result;
+  const int flightField = request[2] & 0x3f;
+  if (request[0] == 0xff && (request[1] & 0xf0) == FlightEditMarker &&
+      flightField >= FlightName && flightField < FlightName + int(FlightNameParts) - 1) return result;
   if ((request[0] & 0xc0) == MixFieldEdit) {
     const auto field = request[1];
     if (field == MixNameBegin || field == MixNameMiddle ||
@@ -1584,6 +1649,7 @@ unsigned pageSize(uint8_t page)
     case Curves: return modelCurvesEnabled() ? MAX_CURVES : 0;
     case LogicalSwitches: return modelLSEnabled() ? MAX_LOGICAL_SWITCHES : 0;
     case SpecialFunctions: return modelSFEnabled() ? MAX_SPECIAL_FUNCTIONS : 0;
+    case FlightModes: return modelFMEnabled() ? MAX_FLIGHT_MODES : 0;
     default: return 0;
   }
 }
@@ -2109,10 +2175,52 @@ void fillSpecialChoice(Row& row, SpecialChoices kind, unsigned index)
   else row.add(specialOptionLabel(g_model.customFn[specialFocus], specialChoiceField(kind), value, text));
 }
 
+void fillFlightModeSpec(Row& row, unsigned slot)
+{
+  const auto& mode = *flightModeAddress(slot);
+  row.number(slot);
+  row.number(rowRevision(mode, slot) & FlightRevisionMask);
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.add(mode.name, LEN_FLIGHT_MODE_NAME);
+  row.number(LEN_FLIGHT_MODE_NAME);
+  row.signedNumber(mode.swtch);
+  row.add(slot && mode.swtch ? getSwitchPositionName(mode.swtch) : "");
+  row.number(mode.fadeIn);
+  row.number(mode.fadeOut);
+  row.number(DELAY_MAX);
+  row.number(flightTrimLimit());
+  for (unsigned i = 0; i < keysGetMaxTrims(); ++i) {
+    const auto& trim = mode.trim[i];
+    row.number(i);
+    row.add(getSourceString(MIXSRC_FIRST_TRIM + i), 12);
+    row.number(trim.mode);
+    row.signedNumber(trim.value);
+    row.signedNumber(getTrimValue(slot, i));
+    row.number(isFlightTrimValueEditable(slot, trim.mode));
+  }
+}
+
+void fillFlightTrimChoices(Row& row, unsigned slot, unsigned trim)
+{
+  uint32_t available = 0;
+  for (unsigned mode = 0; mode < 32; ++mode)
+    if (isFlightTrimModeAvailable(slot, trim, mode)) available |= uint32_t(1) << mode;
+  row.number(available);
+  row.number(TRIM_MODE_NONE);
+  row.number(TRIM_MODE_3POS);
+}
+
 void fillRow(Row& row, uint8_t page, uint16_t index)
 {
   char text[64];
   switch (page) {
+    case FlightModes: {
+      const auto& mode = *flightModeAddress(index);
+      row.number(index);
+      row.add(mode.name, LEN_FLIGHT_MODE_NAME);
+      row.add(index && mode.swtch ? getSwitchPositionName(mode.swtch) : "");
+      break;
+    }
     case SpecialFunctions: {
       const auto& line = g_model.customFn[index];
       row.number(index);
@@ -2252,6 +2360,9 @@ void bluetoothPrepareRioBrowse()
     } else if (browse.page == Telemetry && (browse.next & LogicalBrowseRoute)) {
       browse.page = LogicalSwitches;
       browse.next &= ~LogicalBrowseRoute;
+    } else if (browse.page == Telemetry && (browse.next & FlightBrowseRoute)) {
+      browse.page = FlightModes;
+      browse.next &= ~FlightBrowseRoute;
     }
     ruleLivePage = browse.page == LogicalSwitches || browse.page == SpecialFunctions ? browse.page : 0;
     if (ruleLivePage) ruleLiveModel = activeModelId();
@@ -2283,7 +2394,23 @@ void bluetoothPrepareRioBrowse()
       sensorFocus = -1;
       sensorLiveEnd = 0;
     }
-    if (browse.page == SpecialFunctions && (browse.next & SpecialFileQuery) == SpecialFileQuery) {
+    if (browse.page == FlightModes && (browse.next & FlightTrimQuery) == FlightTrimQuery) {
+      previewSlot = -1;
+      const unsigned slot = browse.next & 0xf, trim = (browse.next >> 4) & 7;
+      if (slot < pageSize(FlightModes) && trim < keysGetMaxTrims()) fillFlightTrimChoices(browse.row, slot, trim);
+      else browse.status = 1;
+      browse.next = pageSize(FlightModes);
+    } else if (browse.page == FlightModes && (browse.next & MixSpecOffset)) {
+      previewSlot = -1;
+      const unsigned slot = browse.next & ~MixSpecOffset;
+      if (slot < pageSize(FlightModes)) fillFlightModeSpec(browse.row, slot);
+      else browse.status = 1;
+      browse.next = pageSize(FlightModes);
+    } else if (browse.page == FlightModes && (browse.next & MixChoiceOffset)) {
+      previewSlot = -1;
+      browse.flightQuery = browse.next;
+      browse.next &= 0x03ff;
+    } else if (browse.page == SpecialFunctions && (browse.next & SpecialFileQuery) == SpecialFileQuery) {
       previewSlot = -1;
       browse.specialQuery = browse.next;
       browse.next = 0;
@@ -2395,12 +2522,17 @@ void bluetoothPrepareRioBrowse()
   const bool specialChoices = browse.specialQuery != 0;
   const bool specialFileChoices = (browse.specialQuery & SpecialFileQuery) == SpecialFileQuery;
   const auto specialKind = SpecialChoices((browse.specialQuery >> 9) & 7);
-  const unsigned end = specialFileChoices ? specialFiles.count :
+  const bool flightChoices = browse.flightQuery != 0;
+  const auto flightChoice = [&](unsigned index) { return (browse.flightQuery & FlightInverted) ? -int(index) : int(index); };
+  const unsigned end = flightChoices ? unsigned(SWSRC_LAST_IN_MIXES) + 1 :
+                       specialFileChoices ? specialFiles.count :
                        specialChoices ? specialChoiceEnd(specialKind) : logicalChoices ? logicalChoiceEnd(logicalKind) : sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)
                                         : (inputChoices || linkedSource) ? unsigned(INPUTSRC_LAST) : unsigned(MIXSRC_LAST)) + 1
                                         : pageSize(browse.page);
   if (!browse.row.length && !browse.status) {
-    while (!curveChoices && browse.next < end && !(specialFileChoices ? true :
+    while (!curveChoices && browse.next < end && !(flightChoices ? (!(browse.flightQuery & FlightInverted) || browse.next != 0) &&
+                                                            flightSwitchAvailable(flightChoice(browse.next)) :
+                                           specialFileChoices ? true :
                                            specialChoices ? specialChoiceAvailable(specialKind, browse.next) :
                                            logicalChoices ? logicalChoiceAvailable(logicalKind, browse.next) :
                                            sensorChoices ? sensorChoiceAvailable(sensorKind, browse.next) :
@@ -2410,7 +2542,11 @@ void bluetoothPrepareRioBrowse()
                                                        mixChoiceAvailable(browse.next, switches))) :
                                            rowAvailable(browse.page, browse.next))) ++browse.next;
     if (browse.count < RowsPerRead && browse.next < end) {
-      if (specialFileChoices) {
+      if (flightChoices) {
+        const auto value = flightChoice(browse.next++);
+        browse.row.signedNumber(value);
+        browse.row.add(value ? getSwitchPositionName(value) : "---");
+      } else if (specialFileChoices) {
         browse.row.number((specialFiles.generation << 4) | browse.next);
         browse.row.add(specialFiles.names[browse.next++], LEN_FUNCTION_NAME);
       } else if (specialChoices) fillSpecialChoice(browse.row, specialKind, browse.next++);
@@ -2428,7 +2564,8 @@ void bluetoothPrepareRioBrowse()
   }
   if (!browse.row.length || browse.status) {
     const uint16_t next = specialFileChoices ? SpecialFileQuery | specialFiles.next :
-                           browse.next | (specialChoices ? browse.specialQuery & ~SpecialChoiceIndex :
+                           browse.next | (flightChoices ? browse.flightQuery & ~0x03ff :
+                                         specialChoices ? browse.specialQuery & ~SpecialChoiceIndex :
                                          logicalChoices ? browse.logicalQuery & ~LogicalChoiceIndex :
                                          sensorChoices ? browse.sensorQuery & 0xff00 :
                                          choices ? browse.mixQuery & (~ChoiceIndexMask |
