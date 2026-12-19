@@ -129,7 +129,7 @@ uint8_t moveMix(uint8_t idx, bool up)
   // TODO: check what happens with the mixer
   //       when channel is changed on-the-fly
   //
-  if(!y->srcRaw || destCh != y->destCh) {
+  if (is_memclear(y, sizeof(*y)) || destCh != y->destCh) {
     if (up) {
       if (destCh > 0) {
 	x->destCh--;

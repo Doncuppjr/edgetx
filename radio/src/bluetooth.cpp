@@ -1127,6 +1127,7 @@ void bluetoothPrepareRioModel()
   settings[15] = MAX_INPUTS;
   settings[16] = MAX_OUTPUT_CHANNELS;
   settings[17] = 2;  // Input field editor version
+  settings[18] = 1;  // Extended Mixes editor
 #endif
   const auto putModule = [&settings](unsigned offset, uint8_t index) {
     const auto& module = g_model.moduleData[index];

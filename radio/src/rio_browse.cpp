@@ -62,7 +62,7 @@ enum OutputField : uint8_t { Minimum = 1, Maximum, Subtrim, Reverse };
 enum MixField : uint8_t {
   Source = 1, Switch, CurveType, CurveValue, Multiplex, FlightModes, Trim, Warning,
   DelayPrecision, DelayUp, DelayDown, SlowPrecision, SlowUp, SlowDown,
-  WeightSource, OffsetSource, CurveSource
+  WeightSource, OffsetSource, CurveSource, MixNameBegin, MixNameMiddle, MixNameEnd
 };
 
 int previewSlot = -1;
@@ -226,10 +226,10 @@ bool mixChoiceAvailable(uint16_t id, bool switches)
 }
 
 constexpr uint8_t InputFieldFlag = 0x80;
-constexpr uint16_t InputDetailsV2 = 0x0100;
-constexpr uint16_t InputTelemetryChoices = 0x1000;
-constexpr uint16_t InputCurveSourceChoices = 0x0800;
-static_assert(unsigned(INPUTSRC_LAST) < InputCurveSourceChoices);
+constexpr uint16_t DetailedEditorSpec = 0x0100;
+constexpr uint16_t TelemetrySourceChoices = 0x1000;
+constexpr uint16_t LinkedSourceChoices = 0x0800;
+static_assert(unsigned(INPUTSRC_LAST) < LinkedSourceChoices);
 static_assert(MAX_EXPOS <= MixSlotMask + 1);
 enum InputField : uint8_t {
   InputSource = 1, InputSwitch, InputSide, InputTrim, InputFlightModes,
@@ -270,60 +270,54 @@ bool inputNameStage(InputField field)
   return inputNameField(field) && field != InputNameEnd && field != LineNameEnd;
 }
 
-uint8_t applyInputName(ExpoData& line, uint8_t slot, InputField field, uint16_t value, uint32_t revision)
+uint8_t applyLineName(char* name, unsigned limit, uint8_t slot, uint8_t command,
+                      unsigned part, uint16_t value, uint32_t revision)
 {
   static struct {
     char text[6];
     uint32_t revision;
     tmr10ms_t started;
     uint8_t slot;
-    InputField next;
+    uint8_t next;
   } draft{};
-  const bool group = field <= InputNameEnd;
-  const auto begin = group ? InputNameBegin : LineNameBegin;
-  const auto part = unsigned(field - begin);
   const auto now = get_tmr10ms();
   if (part == 0) {
     memset(draft.text, 0, sizeof(draft.text));
     draft.revision = revision;
     draft.started = now;
     draft.slot = slot;
-  } else if (field != draft.next || slot != draft.slot || revision != draft.revision ||
+  } else if (command != draft.next || slot != draft.slot || revision != draft.revision ||
              tmr10ms_t(now - draft.started) > 500) {
     return Stale;
   }
   draft.text[part * 2] = value & 0xff;
   draft.text[part * 2 + 1] = value >> 8;
   if (part < 2) {
-    draft.next = InputField(field + 1);
+    draft.next = command + 1;
     return Applied;
   }
-  draft.next = InputField(0);
-  char* name = group ? g_model.inputNames[line.chn] : line.name;
-  const auto limit = group ? LEN_INPUT_NAME : LEN_EXPOMIX_NAME;
+  draft.next = 0;
   bool ended = false;
   for (unsigned i = 0; i < sizeof(draft.text); ++i) {
     const auto ch = uint8_t(draft.text[i]);
     if (!ch) ended = true;
     else if (ended || i >= limit || ch < ' ' || ch > '~') return Invalid;
   }
-  for (int i = limit - 1; i >= 0 && (draft.text[i] == ' ' || !draft.text[i]); --i)
-    draft.text[i] = 0;
-  if (memcmp(name, draft.text, limit)) {
-    memcpy(name, draft.text, limit);
-    storageDirty(EE_MODEL);
+  while (limit > 0 && (draft.text[limit - 1] == ' ' || !draft.text[limit - 1])) {
+    name[--limit] = 0;
   }
+  memcpy(name, draft.text, limit);
   return Applied;
 }
 
-bool inputSourceAvailable(uint16_t id, unsigned first)
+bool editorSourceAvailable(uint16_t id, unsigned first)
 {
   if (id & ~(ChoiceIndexMask | InvertedChoice)) return false;
   const int source = choiceValue(id);
   return unsigned(abs(source)) >= first && abs(source) <= INPUTSRC_LAST && isSourceAvailable(source);
 }
 
-bool setEditorCurve(CurveRef& curve, unsigned field, uint16_t value, bool input = false)
+bool setEditorCurve(CurveRef& curve, unsigned field, uint16_t value)
 {
   const auto signedValue = int16_t(value);
   switch (field) {
@@ -345,8 +339,7 @@ bool setEditorCurve(CurveRef& curve, unsigned field, uint16_t value, bool input 
       return true;
     case CurveSource:
       if (curve.type > CURVE_REF_EXPO) return false;
-      if (value && !(input ? inputSourceAvailable(value, MIXSRC_FIRST) : mixChoiceAvailable(value, false)))
-        return false;
+      if (value && !editorSourceAvailable(value, MIXSRC_FIRST)) return false;
       if (value) curve.value = makeSourceNumVal(choiceValue(value), true);
       else if (sourceNumber(curve.value).isSource) curve.value = 0;
       return true;
@@ -357,7 +350,7 @@ bool setEditorCurve(CurveRef& curve, unsigned field, uint16_t value, bool input 
 bool inputChoiceAvailable(uint16_t id, bool switches)
 {
   return switches ? id != InvertedChoice && mixChoiceAvailable(id, true)
-                  : inputSourceAvailable(id, INPUTSRC_FIRST);
+                  : editorSourceAvailable(id, INPUTSRC_FIRST);
 }
 
 bool inputTrimAvailable(const ExpoData& line, int8_t trim)
@@ -394,7 +387,7 @@ bool setInputField(ExpoData& line, InputField field, uint16_t value)
       return true;
     case InputCurveType: return setEditorCurve(line.curve, CurveType, value);
     case InputCurveValue: return setEditorCurve(line.curve, CurveValue, value);
-    case InputCurveSource: return setEditorCurve(line.curve, CurveSource, value, true);
+    case InputCurveSource: return setEditorCurve(line.curve, CurveSource, value);
     case InputTelemetryScale:
       if (inputTelemetrySensor(line) < 0 || value > inputTelemetryScaleMax(line)) return false;
       line.scale = value;
@@ -417,7 +410,15 @@ uint8_t applyInputFieldEdit(const uint8_t (&request)[7])
     if (!EXPO_VALID(&line)) return Stale;
     if (inputNameField(field)) {
       if (inputNameRevision(line, index) != revision) return Stale;
-      return applyInputName(line, index, field, value, revision);
+      const bool group = field <= InputNameEnd;
+      const auto begin = group ? InputNameBegin : LineNameBegin;
+      const auto part = unsigned(field - begin);
+      auto* name = group ? g_model.inputNames[line.chn] : line.name;
+      const auto limit = group ? LEN_INPUT_NAME : LEN_EXPOMIX_NAME;
+      const auto result = applyLineName(name, limit, index, request[1], part, value, revision);
+      if (result == Applied && part == 2 && inputNameRevision(line, index) != revision)
+        storageDirty(EE_MODEL);
+      return result;
     }
     if ((rowRevision(line, index) & 0xffffff) != revision) return Stale;
     if (!setInputField(line, field, value)) return Invalid;
@@ -431,7 +432,7 @@ bool setMixField(MixData& line, unsigned index, MixField field, uint16_t value)
 {
   switch (field) {
     case Source:
-      if (!mixChoiceAvailable(value, false)) return false;
+      if (value && !mixChoiceAvailable(value, false)) return false;
       line.srcRaw = choiceValue(value);
       return true;
     case Switch:
@@ -444,7 +445,7 @@ bool setMixField(MixData& line, unsigned index, MixField field, uint16_t value)
       if (!value) {
         if (sourceNumber(target).isSource) target = 0;
       } else {
-        if (!mixChoiceAvailable(value, false)) return false;
+        if (!editorSourceAvailable(value, MIXSRC_FIRST)) return false;
         target = makeSourceNumVal(choiceValue(value), true);
       }
       if (field == WeightSource) line.weight = target;
@@ -493,6 +494,11 @@ bool setMixField(MixData& line, unsigned index, MixField field, uint16_t value)
   return false;
 }
 
+bool mixLineExists(const MixData& line)
+{
+  return !is_memclear(&line, sizeof(line));
+}
+
 uint8_t applyMixFieldEdit(const uint8_t (&request)[7])
 {
   const uint8_t index = request[0] & MixSlotMask;
@@ -506,9 +512,19 @@ uint8_t applyMixFieldEdit(const uint8_t (&request)[7])
     if (index >= MAX_MIXERS) return Stale;
     auto& line = *mixAddress(index);
     const auto original = rowRevision(line, index);
-    if (!line.srcRaw || (original & 0xffffff) != revision) return Stale;
-    if (!setMixField(line, index, MixField(request[1]), value)) return Invalid;
-    changed = original != rowRevision(line, index);
+    if (!mixLineExists(line) || (original & 0xffffff) != revision) return Stale;
+    auto updated = line;
+    const auto field = MixField(request[1]);
+    if (field >= MixNameBegin && field <= MixNameEnd) {
+      const auto result = applyLineName(updated.name, sizeof(updated.name), index, request[1],
+                                        field - MixNameBegin, value, revision);
+      if (result != Applied) return result;
+    } else if (!setMixField(updated, index, field, value)) {
+      return Invalid;
+    }
+    if (!mixLineExists(updated)) return Invalid;
+    changed = original != rowRevision(updated, index);
+    if (changed) line = updated;
   }
   if (changed) storageDirty(EE_MODEL);
   return Applied;
@@ -826,7 +842,7 @@ uint8_t applyLineCommand(const uint8_t (&request)[7])
     return mix ? unsigned(mixAddress(index)->destCh) : unsigned(expoAddress(index)->chn);
   };
   const auto validAt = [mix](unsigned index) {
-    return mix ? mixAddress(index)->srcRaw != 0 : EXPO_VALID(expoAddress(index)) != 0;
+    return mix ? mixLineExists(*mixAddress(index)) : EXPO_VALID(expoAddress(index)) != 0;
   };
   for (unsigned i = 0; i < capacity; ++i)
     if (validAt(i) != (i < count)) return Stale;
@@ -924,8 +940,11 @@ uint8_t applyEdit(const uint8_t (&request)[7])
     if (mix) {
       if (index >= MAX_MIXERS) return Stale;
       auto& line = *mixAddress(index);
-      result = applyLineEdit(line, line.srcRaw != 0, index, revision, MixRevisionMask,
+      auto updated = line;
+      result = applyLineEdit(updated, mixLineExists(line), index, revision, MixRevisionMask,
                              weight, offset, KeepMixPercent, changed);
+      if (result == Applied && !mixLineExists(updated)) return Invalid;
+      if (changed) line = updated;
     } else {
       if (index >= MAX_EXPOS) return Stale;
       auto& line = *expoAddress(index);
@@ -942,8 +961,11 @@ uint8_t applyAndSaveEdit(const uint8_t (&request)[7])
   if (!sdMounted() || usbPluggedInStorageMode()) return StorageUnavailable;
   const auto result = applyEdit(request);
   if (result != Applied || !(storageDirtyMsk & EE_MODEL)) return result;
-  if ((request[0] & 0xc0) == MixFieldEdit && (request[1] & InputFieldFlag) &&
-      inputNameStage(InputField(request[1] & ~InputFieldFlag))) return result;
+  if ((request[0] & 0xc0) == MixFieldEdit) {
+    const auto field = request[1];
+    if (field == MixNameBegin || field == MixNameMiddle ||
+        ((field & InputFieldFlag) && inputNameStage(InputField(field & ~InputFieldFlag)))) return result;
+  }
 
   // Deferred model writes pause while USB Serial is attached.
   storageCheck(true);
@@ -991,7 +1013,7 @@ bool rowAvailable(uint8_t page, uint16_t index)
 {
   switch (page) {
     case Inputs: return EXPO_VALID(expoAddress(index));
-    case Mixes: return mixAddress(index)->srcRaw != 0;
+    case Mixes: return mixLineExists(*mixAddress(index));
     case Telemetry: return g_model.telemetrySensors[index].isAvailable();
     default: return true;
   }
@@ -1037,7 +1059,7 @@ void fillInputSpec(Row& row, uint8_t index, bool detailed)
   }
 }
 
-void fillMixSpec(Row& row, uint8_t index)
+void fillMixSpec(Row& row, uint8_t index, bool detailed)
 {
   const auto& line = *mixAddress(index);
   row.number(rowRevision(line, index) & MixRevisionMask);
@@ -1081,6 +1103,10 @@ void fillMixSpec(Row& row, uint8_t index)
   for (const auto& field : {line.weight, line.offset, line.curve.value}) {
     const auto value = sourceNumber(field);
     row.number(value.isSource ? choiceId(value.value) : 0);
+  }
+  if (detailed) {
+    row.add(line.name, sizeof(line.name));
+    row.number(sizeof(line.name));
   }
 }
 
@@ -1228,7 +1254,7 @@ void prepareChannelPreview(tmr10ms_t now)
   if (previewPage == Mixes) {
     if (channel >= MAX_MIXERS) return;
     const auto& line = *mixAddress(channel);
-    if (!line.srcRaw) return;
+    if (!mixLineExists(line)) return;
     channel = line.destCh;
   }
   if (channel >= MAX_OUTPUT_CHANNELS) return;
@@ -1399,22 +1425,22 @@ void bluetoothPrepareRioBrowse()
         const unsigned slot = browse.mixQuery & MixSlotMask;
         if (browse.page == Inputs) {
           previewSlot = -1;
-          if (slot < pageSize(Inputs) && rowAvailable(Inputs, slot)) fillInputSpec(browse.row, slot, browse.mixQuery & InputDetailsV2);
+          if (slot < pageSize(Inputs) && rowAvailable(Inputs, slot)) fillInputSpec(browse.row, slot, browse.mixQuery & DetailedEditorSpec);
           else browse.status = 1;
         } else if (slot < pageSize(Mixes) && rowAvailable(Mixes, slot)) {
           previewSlot = slot;
           previewPage = Mixes;
           memcpy(previewFile, browse.activeFile, sizeof(previewFile));
-          fillMixSpec(browse.row, slot);
+          fillMixSpec(browse.row, slot, browse.mixQuery & DetailedEditorSpec);
         } else {
           browse.status = 1;
         }
         browse.next = pageSize(browse.page);
       } else {
         browse.next &= ChoiceIndexMask;
-        if (browse.page == Inputs) {
-          browse.next &= ~(InputTelemetryChoices | InputCurveSourceChoices);
-          if (browse.mixQuery & InputTelemetryChoices)
+        if (browse.page == Inputs || (browse.mixQuery & LinkedSourceChoices)) {
+          browse.next &= ~(TelemetrySourceChoices | LinkedSourceChoices);
+          if (browse.mixQuery & TelemetrySourceChoices)
             browse.next = std::max<unsigned>(browse.next, MIXSRC_FIRST_TELEM);
         }
       }
@@ -1444,16 +1470,17 @@ void bluetoothPrepareRioBrowse()
   const bool switches = browse.mixQuery & SwitchChoices;
   const bool sensorChoices = browse.sensorQuery != 0;
   const bool inputChoices = browse.page == Inputs;
-  const bool inputCurveSources = inputChoices && (browse.mixQuery & InputCurveSourceChoices);
+  const bool linkedSource = choices && !switches && (browse.mixQuery & LinkedSourceChoices);
   const auto sensorKind = SensorChoices((browse.sensorQuery >> 8) & 7);
   const unsigned end = sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)
-                                        : inputChoices ? unsigned(INPUTSRC_LAST) : unsigned(MIXSRC_LAST)) + 1
+                                        : (inputChoices || linkedSource) ? unsigned(INPUTSRC_LAST) : unsigned(MIXSRC_LAST)) + 1
                                         : pageSize(browse.page);
   if (!browse.row.length && !browse.status) {
     while (!curveChoices && browse.next < end && !(sensorChoices ? sensorChoiceAvailable(sensorKind, browse.next) :
-                                           choices ? (inputCurveSources ? inputSourceAvailable(browse.next, MIXSRC_FIRST) :
-                                                      inputChoices ? inputChoiceAvailable(browse.next, switches)
-                                                                   : mixChoiceAvailable(browse.next, switches)) :
+                                           choices ? (linkedSource ? editorSourceAvailable(browse.next, MIXSRC_FIRST) :
+                                                      inputChoices ? inputChoiceAvailable(browse.next, switches) :
+                                                      !switches && browse.next == 0 ? true :
+                                                      mixChoiceAvailable(browse.next, switches)) :
                                            rowAvailable(browse.page, browse.next))) ++browse.next;
     if (browse.count < RowsPerRead && browse.next < end) {
       if (sensorChoices) fillSensorChoice(browse.row, sensorKind, browse.next++);
@@ -1470,7 +1497,7 @@ void bluetoothPrepareRioBrowse()
   if (!browse.row.length || browse.status) {
     const uint16_t next = browse.next | (sensorChoices ? browse.sensorQuery & 0xff00 :
                                          choices ? browse.mixQuery & (~ChoiceIndexMask |
-                                             (browse.page == Inputs ? InputTelemetryChoices | InputCurveSourceChoices : 0)) : 0);
+                                             ((inputChoices || linkedSource) ? TelemetrySourceChoices | LinkedSourceChoices : 0)) : 0);
     const uint8_t packet[20] = {1, 9, browse.token, browse.page, browse.count,
                                 uint8_t(!browse.status && browse.next < end),
                                 uint8_t(next), uint8_t(next >> 8), browse.status};
