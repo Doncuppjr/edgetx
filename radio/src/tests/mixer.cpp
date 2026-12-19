@@ -612,6 +612,30 @@ TEST(Curves, LinearIntpol)
 
 
 
+TEST(Curves, ResizeAndEditPreserveNeighboringCurve)
+{
+  SYSTEM_RESET();
+  MODEL_RESET();
+  MIXER_RESET();
+  setModelDefaults();
+  ASSERT_TRUE(setCurvePoint(1, 0, false, -100));
+
+  ASSERT_TRUE(configureCurve(0, CURVE_TYPE_STANDARD, 16));
+  ASSERT_TRUE(setCurvePoint(0, 14, false, 100));
+  ASSERT_TRUE(setCurvePoint(0, 15, false, 100));
+  EXPECT_EQ(applyCustomCurve(RESX - 1, 0), RESX);
+  EXPECT_EQ(curveAddress(1)[0], -100);
+
+  ASSERT_TRUE(configureCurve(0, CURVE_TYPE_CUSTOM, 17));
+  EXPECT_FALSE(setCurvePoint(0, 0, true, -90));
+  EXPECT_FALSE(setCurvePoint(0, 1, true, -30));
+  EXPECT_TRUE(setCurvePoint(0, 1, true, -82));
+  EXPECT_EQ(getPoint(0, 1).x, calc100toRESX(-82));
+  ASSERT_TRUE(configureCurve(0, CURVE_TYPE_CUSTOM, 7));
+  EXPECT_EQ(curveAddress(1)[0], -100);
+}
+
+
 TEST_F(MixerTest, InfiniteRecursiveChannels)
 {
   g_model.mixData[0].destCh = 0;
