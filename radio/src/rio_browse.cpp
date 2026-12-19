@@ -229,7 +229,7 @@ constexpr uint8_t InputFieldFlag = 0x80;
 constexpr uint16_t InputDetailsV2 = 0x0100;
 constexpr uint16_t InputTelemetryChoices = 0x1000;
 constexpr uint16_t InputCurveSourceChoices = 0x0800;
-static_assert(unsigned(MIXSRC_LAST) < InputCurveSourceChoices);
+static_assert(unsigned(INPUTSRC_LAST) < InputCurveSourceChoices);
 static_assert(MAX_EXPOS <= MixSlotMask + 1);
 enum InputField : uint8_t {
   InputSource = 1, InputSwitch, InputSide, InputTrim, InputFlightModes,
@@ -347,9 +347,10 @@ bool setEditorCurve(CurveRef& curve, unsigned field, uint16_t value)
 
 bool inputChoiceAvailable(uint16_t id, bool switches)
 {
-  const int source = abs(choiceValue(id));
-  return mixChoiceAvailable(id, switches) &&
-      (switches ? id != InvertedChoice : source >= INPUTSRC_FIRST && source <= INPUTSRC_LAST);
+  if (switches) return id != InvertedChoice && mixChoiceAvailable(id, true);
+  if (id & ~(ChoiceIndexMask | InvertedChoice)) return false;
+  const int source = choiceValue(id);
+  return abs(source) >= INPUTSRC_FIRST && abs(source) <= INPUTSRC_LAST && isSourceAvailable(source);
 }
 
 bool inputTrimAvailable(const ExpoData& line, int8_t trim)
@@ -1437,7 +1438,9 @@ void bluetoothPrepareRioBrowse()
   const bool sensorChoices = browse.sensorQuery != 0;
   const bool inputRoutingChoices = browse.page == Inputs && !(browse.mixQuery & InputCurveSourceChoices);
   const auto sensorKind = SensorChoices((browse.sensorQuery >> 8) & 7);
-  const unsigned end = sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES) : unsigned(MIXSRC_LAST)) + 1 : pageSize(browse.page);
+  const unsigned end = sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)
+                                        : inputRoutingChoices ? unsigned(INPUTSRC_LAST) : unsigned(MIXSRC_LAST)) + 1
+                                        : pageSize(browse.page);
   if (!browse.row.length && !browse.status) {
     while (!curveChoices && browse.next < end && !(sensorChoices ? sensorChoiceAvailable(sensorKind, browse.next) :
                                            choices ? (inputRoutingChoices ? inputChoiceAvailable(browse.next, switches)
