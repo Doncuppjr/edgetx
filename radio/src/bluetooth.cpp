@@ -1133,7 +1133,7 @@ void bluetoothPrepareRioModel()
 #if defined(GVARS)
   if (modelGVEnabled()) settings[19] |= 16;
 #endif
-  settings[19] |= 32;  // Timer editor and live values.
+  settings[19] |= 32 | 64;  // Timers and Model Setup.
 #endif
   const auto putModule = [&settings](unsigned offset, uint8_t index) {
     const auto& module = g_model.moduleData[index];

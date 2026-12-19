@@ -5,6 +5,7 @@
 
 #if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
 #include "edgetx.h"
+#include "hal/switch_driver.h"
 #include "hal/usb_driver.h"
 #include "hal/adc_driver.h"
 #include "lib_file.h"
@@ -29,7 +30,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -61,6 +62,22 @@ constexpr uint16_t FlightTrimQuery = 0xc000;
 // Curve selectors do not use the flight route bit. Global Variable
 // selectors use only the low byte of the cursor and the detail bit.
 constexpr uint16_t TimerBrowseRoute = GVarBrowseRoute | 0x0200;
+// Logical-switch detail requests use a low slot index and never set bit 11.
+constexpr uint16_t SetupBrowseRoute = 0x9800;
+constexpr uint16_t SetupRouteMask = 0xf800;
+constexpr uint8_t SetupEditMarker = 0x30;
+constexpr unsigned SetupThrottle = 0x100, SetupTrims = 0x200, SetupWarnings = 0x300;
+constexpr unsigned SetupSwitches = 0x320, SetupPots = 0x380;
+constexpr unsigned SetupTraceChoices = 0x400, SetupTrimChoices = 0x600;
+static_assert(MAX_SWITCHES <= SetupPots - SetupSwitches && MAX_POTS <= SetupTraceChoices - SetupPots);
+static_assert(MIXSRC_LAST_CH < SetupTrimChoices - SetupTraceChoices);
+enum SetupField : uint8_t {
+  ThrottleReverse = 1, ThrottleTrace, ThrottleTrim, ThrottleTrimSource,
+  TrimIncrement, ExtendedTrims, TrimDisplay, HatsSetting,
+  DisplayChecklist, InteractiveChecklist, ThrottleWarning, CustomThrottleWarning,
+  ThrottleWarningPosition, SwitchWarning, PotWarningMode, PotWarning
+};
+enum SetupKind : uint8_t { SetupChoice, SetupSource, SetupNumber };
 constexpr uint8_t TimerEditMarker = 0x50;
 constexpr unsigned TimerNameParts = (LEN_TIMER_NAME + 1) / 2;
 enum TimerField : uint8_t {
@@ -1682,12 +1699,244 @@ uint8_t applyTimerEdit(const uint8_t (&request)[7])
   return Applied;
 }
 
+struct SetupSetting {
+  const char* label;
+  int value;
+  int min;
+  int max;
+  SetupKind kind = SetupChoice;
+  const char* const* labels = nullptr;
+  unsigned mask = 0xff;
+};
+
+constexpr const char* offOn[] = {"Off", "On"};
+constexpr const char* warningPositions[] = {"Off", "Up", "Middle", "Down"};
+constexpr const char* potModes[] = {"Off", "Manual", "Auto"};
+
+bool setupSourceAvailable(unsigned field, int source)
+{
+  if (field == ThrottleTrace)
+    return source >= MIXSRC_FIRST_STICK && source <= MIXSRC_LAST_CH &&
+           isThrottleSourceAvailable(source) && source2ThrottleSource(source) >= 0;
+  return source >= MIXSRC_FIRST_TRIM && source <= MIXSRC_LAST_TRIM &&
+         isSourceAvailable(source);
+}
+
+bool setupSetting(unsigned field, unsigned index, SetupSetting& spec)
+{
+  if (index && field != SwitchWarning && field != PotWarning) return false;
+  switch (field) {
+    case ThrottleReverse:
+      spec = {"Throttle reversed", g_model.throttleReversed, 0, 1, SetupChoice, offOn};
+      break;
+    case ThrottleTrace:
+      spec = {"Throttle source", throttleSource2Source(g_model.thrTraceSrc),
+              MIXSRC_FIRST_STICK, MIXSRC_LAST_CH, SetupSource};
+      break;
+    case ThrottleTrim:
+      spec = {"Throttle trim", g_model.thrTrim, 0, 1, SetupChoice, offOn};
+      break;
+    case ThrottleTrimSource:
+      spec = {"Throttle trim source", g_model.getThrottleStickTrimSource(),
+              MIXSRC_FIRST_TRIM, MIXSRC_LAST_TRIM, SetupSource};
+      break;
+    case TrimIncrement:
+      spec = {"Trim step", g_model.trimInc, -2, 2, SetupChoice, STR_VTRIMINC};
+      break;
+    case ExtendedTrims:
+      spec = {"Extended trims", g_model.extendedTrims, 0, 1, SetupChoice, offOn};
+      break;
+    case TrimDisplay:
+      spec = {"Display trims", g_model.displayTrims, 0, 2, SetupChoice, STR_VDISPLAYTRIMS};
+      break;
+#if defined(USE_HATS_AS_KEYS)
+    case HatsSetting:
+      spec = {"Hats mode", g_model.hatsMode, HATSMODE_TRIMS_ONLY, HATSMODE_GLOBAL, SetupChoice, STR_HATSOPT};
+      break;
+#endif
+    case DisplayChecklist:
+      spec = {"Display checklist", g_model.displayChecklist, 0, 1, SetupChoice, offOn};
+      break;
+    case InteractiveChecklist:
+      if (!g_model.displayChecklist) return false;
+      spec = {"Interactive checklist", g_model.checklistInteractive, 0, 1, SetupChoice, offOn};
+      break;
+    case ThrottleWarning:
+      spec = {"Throttle warning", !g_model.disableThrottleWarning, 0, 1, SetupChoice, offOn};
+      break;
+    case CustomThrottleWarning:
+      if (g_model.disableThrottleWarning) return false;
+      spec = {"Custom throttle warning", g_model.enableCustomThrottleWarning, 0, 1, SetupChoice, offOn};
+      break;
+    case ThrottleWarningPosition:
+      if (g_model.disableThrottleWarning || !g_model.enableCustomThrottleWarning) return false;
+      spec = {"Throttle idle position", g_model.customThrottleWarningPosition, -100, 100, SetupNumber};
+      break;
+    case SwitchWarning:
+      if (index >= switchGetMaxAllSwitches() || !SWITCH_WARNING_ALLOWED(index)) return false;
+      spec = {switchGetDefaultName(index), g_model.getSwitchWarning(index), 0, 3, SetupChoice,
+              warningPositions, g_model.getSwitchType(index) == SWITCH_3POS ? 0xfu : 0xbu};
+      break;
+    case PotWarningMode:
+      for (unsigned i = 0; i < MAX_POTS; ++i) {
+        if (IS_POT_AVAILABLE(i)) {
+          spec = {"Pot and slider warnings", g_model.potsWarnMode, POTS_WARN_OFF, POTS_WARN_AUTO, SetupChoice, potModes};
+          return true;
+        }
+      }
+      return false;
+    case PotWarning:
+      if (!g_model.potsWarnMode || index >= MAX_POTS || !IS_POT_AVAILABLE(index)) return false;
+      spec = {getPotLabel(index), !!(g_model.potsWarnEnabled & (1u << index)), 0, 1, SetupChoice, offOn};
+      break;
+    default:
+      return false;
+  }
+  return true;
+}
+
+uint16_t setupRevision()
+{
+  const int16_t settings[] = {
+    g_model.throttleReversed, throttleSource2Source(g_model.thrTraceSrc), g_model.thrTrim,
+    g_model.getThrottleStickTrimSource(), g_model.trimInc, g_model.extendedTrims,
+    g_model.displayTrims,
+#if defined(USE_HATS_AS_KEYS)
+    g_model.hatsMode,
+#endif
+    g_model.displayChecklist, g_model.checklistInteractive, g_model.disableThrottleWarning,
+    g_model.enableCustomThrottleWarning, g_model.customThrottleWarningPosition, g_model.potsWarnMode
+  };
+  return rowRevision(settings, SetupEditMarker) ^ rowRevision(g_model.switchWarning, SwitchWarning) ^
+         rowRevision(g_model.potsWarnEnabled, PotWarning);
+}
+
+uint8_t applySetupEdit(const uint8_t (&request)[7])
+{
+  const unsigned field = request[2] & 0x1f;
+  const unsigned index = request[6];
+  const uint16_t revision = request[4] | uint16_t(request[5]) << 8;
+  // The field uses five bits. The remaining three carry the signed value's high bits.
+  const unsigned packed = request[3] | (unsigned(request[2] >> 5) << 8);
+  const int value = (packed & 0x400) ? int(packed) - 0x800 : int(packed);
+  MixerExclusion lock;
+  if (modelMayBeLive()) return Live;
+  if (revision != setupRevision()) return Stale;
+  SetupSetting spec{};
+  if (!setupSetting(field, index, spec) || value < spec.min || value > spec.max) return Invalid;
+  if (spec.kind == SetupChoice && !(spec.mask & (1u << (value - spec.min)))) return Invalid;
+  if (spec.kind == SetupSource && !setupSourceAvailable(field, value)) return Invalid;
+  if (spec.value == value) return Applied;
+  switch (field) {
+    case ThrottleReverse: g_model.throttleReversed = value; break;
+    case ThrottleTrace: g_model.thrTraceSrc = source2ThrottleSource(value); break;
+    case ThrottleTrim: g_model.thrTrim = value; break;
+    case ThrottleTrimSource: g_model.setThrottleStickTrimSource(value); break;
+    case TrimIncrement: g_model.trimInc = value; break;
+    case ExtendedTrims: g_model.extendedTrims = value; break;
+    case TrimDisplay: g_model.displayTrims = value; break;
+#if defined(USE_HATS_AS_KEYS)
+    case HatsSetting: g_model.hatsMode = value; break;
+#endif
+    case DisplayChecklist: g_model.displayChecklist = value; break;
+    case InteractiveChecklist: g_model.checklistInteractive = value; break;
+    case ThrottleWarning: g_model.disableThrottleWarning = !value; break;
+    case CustomThrottleWarning: g_model.enableCustomThrottleWarning = value; break;
+    case ThrottleWarningPosition: g_model.customThrottleWarningPosition = value; break;
+    case SwitchWarning: g_model.setSwitchWarning(index, value); break;
+    case PotWarningMode: g_model.potsWarnMode = value; break;
+    case PotWarning:
+      if (value) {
+        g_model.potsWarnEnabled |= 1u << index;
+        if (g_model.potsWarnMode == POTS_WARN_MANUAL) SAVE_POT_POSITION(index);
+      } else {
+        g_model.potsWarnEnabled &= ~(1u << index);
+      }
+      break;
+    default: return Invalid;
+  }
+  storageDirty(EE_MODEL);
+  return Applied;
+}
+
+unsigned setupPageEnd(unsigned first)
+{
+  if (first < SetupThrottle) return 3;
+  if (first < SetupTrims) return SetupThrottle + 4;
+  if (first < SetupWarnings) return SetupTrims + 4;
+  if (first < SetupTraceChoices) return SetupPots + MAX_POTS;
+  if (first < SetupTrimChoices) return SetupTraceChoices + MIXSRC_LAST_CH + 1;
+  return SetupTrimChoices + MIXSRC_LAST_TRIM + 1;
+}
+
+unsigned setupFieldAt(unsigned row, unsigned& index)
+{
+  index = 0;
+  if (row < SetupTrims) return ThrottleReverse + row - SetupThrottle;
+  if (row < SetupWarnings) return TrimIncrement + row - SetupTrims;
+  if (row < SetupSwitches) return DisplayChecklist + row - SetupWarnings;
+  if (row < SetupPots - 1) {
+    index = row - SetupSwitches;
+    return SwitchWarning;
+  }
+  if (row == SetupPots - 1) return PotWarningMode;
+  index = row - SetupPots;
+  return PotWarning;
+}
+
+bool setupRowAvailable(unsigned row)
+{
+  if (row < SetupThrottle) return row < 3;
+  if (row >= SetupTrimChoices) return setupSourceAvailable(ThrottleTrimSource, row - SetupTrimChoices);
+  if (row >= SetupTraceChoices) return setupSourceAvailable(ThrottleTrace, row - SetupTraceChoices);
+  unsigned index;
+  const auto field = setupFieldAt(row, index);
+  if (row >= SetupWarnings + 5 && row < SetupSwitches) return false;
+  SetupSetting spec{};
+  return setupSetting(field, index, spec);
+}
+
+void fillSetupRow(Row& row, unsigned cursor)
+{
+  if (cursor < SetupThrottle) {
+    row.number(cursor);
+    return;
+  }
+  if (cursor >= SetupTraceChoices) {
+    const unsigned source = cursor - (cursor < SetupTrimChoices ? SetupTraceChoices : SetupTrimChoices);
+    row.number(source);
+    row.add(getSourceString(source));
+    return;
+  }
+  unsigned index;
+  const auto field = setupFieldAt(cursor, index);
+  SetupSetting spec{};
+  if (!setupSetting(field, index, spec)) return;
+  row.number(field);
+  row.number(index);
+  row.number(setupRevision());
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.signedNumber(spec.value);
+  row.add(spec.label);
+  row.number(spec.kind);
+  row.signedNumber(spec.min);
+  row.signedNumber(spec.max);
+  row.number(spec.mask);
+  if (spec.kind == SetupChoice) {
+    for (int i = spec.min; i <= spec.max; ++i) row.add(spec.labels[i - spec.min]);
+  } else if (spec.kind == SetupSource) {
+    row.add(setupSourceAvailable(field, spec.value) ? getSourceString(spec.value) : "");
+  }
+}
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
 #if defined(GVARS)
   if (request[0] == 0xff && (request[1] & 0xf0) == GVarEditMarker)
     return applyGVarEdit(request);
 #endif
+  if (request[0] == 0xff && request[1] == SetupEditMarker)
+    return applySetupEdit(request);
   if (request[0] == 0xff && (request[1] & 0xf0) == TimerEditMarker)
     return applyTimerEdit(request);
   if (request[0] == 0xff && (request[1] & 0xf0) == FlightEditMarker)
@@ -1830,6 +2079,7 @@ bool rowAvailable(uint8_t page, uint16_t index)
     case Mixes: return mixLineExists(*mixAddress(index));
     case Telemetry: return g_model.telemetrySensors[index].isAvailable();
     case Curves: return validCurve(index);
+    case ModelSetupPage: return setupRowAvailable(index);
     default: return true;
   }
 }
@@ -2476,6 +2726,9 @@ void fillRow(Row& row, uint8_t page, uint16_t index)
       break;
     }
 #endif
+    case ModelSetupPage:
+      fillSetupRow(row, index);
+      break;
     case TimerPage: {
       const auto& timer = g_model.timers[index];
       row.number(index);
@@ -2624,6 +2877,9 @@ void bluetoothPrepareRioBrowse()
     if (browse.page == Telemetry && (browse.next & SpecialBrowseRoute) == SpecialBrowseRoute) {
       browse.page = SpecialFunctions;
       browse.next &= ~SpecialBrowseRoute;
+    } else if (browse.page == Telemetry && (browse.next & SetupRouteMask) == SetupBrowseRoute) {
+      browse.page = ModelSetupPage;
+      browse.next &= ~SetupBrowseRoute;
     } else if (browse.page == Telemetry && (browse.next & TimerBrowseRoute) == TimerBrowseRoute) {
       browse.page = TimerPage;
       browse.next &= ~TimerBrowseRoute;
@@ -2818,7 +3074,8 @@ void bluetoothPrepareRioBrowse()
   const auto specialKind = SpecialChoices((browse.specialQuery >> 9) & 7);
   const bool switchChoices = browse.switchQuery != 0;
   const auto switchChoice = [&](unsigned index) { return (browse.switchQuery & BrowseSwitchInverted) ? -int(index) : int(index); };
-  const unsigned end = switchChoices ? unsigned(SWSRC_LAST_IN_MIXES) + 1 :
+  const unsigned end = browse.page == ModelSetupPage ? setupPageEnd(browse.first) :
+                       switchChoices ? unsigned(SWSRC_LAST_IN_MIXES) + 1 :
                        specialFileChoices ? specialFiles.count :
                        specialChoices ? specialChoiceEnd(specialKind) : logicalChoices ? logicalChoiceEnd(logicalKind) : sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)
                                         : (inputChoices || linkedSource) ? unsigned(INPUTSRC_LAST) : unsigned(MIXSRC_LAST)) + 1
