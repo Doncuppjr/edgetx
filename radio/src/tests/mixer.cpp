@@ -141,6 +141,28 @@ TEST_F(TrimsTest, FlightModeTrimInheritanceRejectsCycles)
   EXPECT_FALSE(isFlightTrimValueEditable(1, TRIM_MODE_3POS));
 }
 
+#if defined(GVARS)
+TEST_F(MixerTest, GlobalVariableInheritance)
+{
+  GVAR_VALUE(0, 0) = 125;
+  GVAR_VALUE(0, 1) = 0;
+  GVAR_VALUE(0, 2) = 0;
+  ASSERT_TRUE(setGVarReference(0, 1, 0));
+  ASSERT_TRUE(setGVarReference(0, 2, 1));
+  EXPECT_EQ(getGVarValue(0, 2), 125);
+  EXPECT_FALSE(setGVarReference(0, 1, 2));
+  EXPECT_FALSE(setGVarReference(0, 0, 2));
+  EXPECT_EQ(gvarReferenceMode(0, 2), 1);
+  ASSERT_TRUE(setGVarReference(0, 2, -1));
+  EXPECT_EQ(gvarReferenceMode(0, 2), -1);
+  GVAR_VALUE(0, 0) = 42;
+  EXPECT_EQ(getGVarValue(0, 1), 42);
+  EXPECT_EQ(getGVarValue(0, 2), 125);
+  GVAR_VALUE(0, 1) = GVAR_MAX + MAX_FLIGHT_MODES;
+  EXPECT_EQ(getGVarValue(0, 1), 42);
+}
+#endif
+
 TEST_F(TrimsTest, throttleTrim)
 {
   g_model.thrTrim = 1;

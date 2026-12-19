@@ -334,8 +334,8 @@ class GVarEditWindow : public Page
   void setProperties(int onlyForFlightMode = -1)
   {
     GVarData* gvar = &g_model.gvars[index];
-    int32_t minValue = GVAR_MIN + gvar->min;
-    int32_t maxValue = GVAR_MAX - gvar->max;
+    int32_t minValue = gvarMinimum(index);
+    int32_t maxValue = gvarMaximum(index);
     const char* suffix = gvar->unit ? "%" : "";
 
     if (min && max) {
@@ -367,8 +367,8 @@ class GVarEditWindow : public Page
 
       // custom value
       if (fmData->gvars[index] <= GVAR_MAX || fm == 0) {
-        values[fm]->setMin(GVAR_MIN + gvar->min);
-        values[fm]->setMax(GVAR_MAX - gvar->max);
+        values[fm]->setMin(gvarMinimum(index));
+        values[fm]->setMax(gvarMaximum(index));
         // Update value if outside min/max range
         values[fm]->setValue(values[fm]->getValue());
 
@@ -442,8 +442,8 @@ class GVarEditWindow : public Page
     new StaticText(line, rect_t{}, STR_MIN);
     grid.nextCell();
     min = new NumberEdit(
-        line, rect_t{}, GVAR_MIN, GVAR_MAX - gvar->max,
-        [=] { return gvar->min + GVAR_MIN; },
+        line, rect_t{}, GVAR_MIN, gvarMaximum(index),
+        [=] { return gvarMinimum(index); },
         [=](int32_t newValue) {
           gvar->min = newValue - GVAR_MIN;
           SET_DIRTY();
@@ -456,8 +456,8 @@ class GVarEditWindow : public Page
     new StaticText(line, rect_t{}, STR_MAX);
     grid.nextCell();
     max = new NumberEdit(
-        line, rect_t{}, GVAR_MIN + gvar->min, GVAR_MAX,
-        [=] { return GVAR_MAX - gvar->max; },
+        line, rect_t{}, gvarMinimum(index), GVAR_MAX,
+        [=] { return gvarMaximum(index); },
         [=](int32_t newValue) {
           gvar->max = GVAR_MAX - newValue;
           SET_DIRTY();
@@ -498,7 +498,7 @@ class GVarEditWindow : public Page
       }
 
       values[flightMode] = new NumberEdit(
-          line, rect_t{}, GVAR_MIN + gvar->min, GVAR_MAX + MAX_FLIGHT_MODES - 1,
+          line, rect_t{}, gvarMinimum(index), GVAR_MAX + MAX_FLIGHT_MODES - 1,
           GET_SET_DEFAULT(fmData->gvars[index]));
       values[flightMode]->setAccelFactor(16);
       line = window->newLine(grid);

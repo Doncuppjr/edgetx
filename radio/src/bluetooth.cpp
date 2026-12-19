@@ -1130,6 +1130,9 @@ void bluetoothPrepareRioModel()
   settings[18] = 1;  // Extended Mixes editor
   settings[19] = (modelCurvesEnabled() ? 1 : 0) | (modelLSEnabled() ? 2 : 0) |
                  (modelSFEnabled() ? 4 : 0) | (modelFMEnabled() ? 8 : 0);
+#if defined(GVARS)
+  if (modelGVEnabled()) settings[19] |= 16;
+#endif
 #endif
   const auto putModule = [&settings](unsigned offset, uint8_t index) {
     const auto& module = g_model.moduleData[index];

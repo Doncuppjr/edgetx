@@ -29,7 +29,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -47,6 +47,15 @@ constexpr uint16_t CurveBrowseRoute = 0x2000;
 constexpr uint16_t LogicalBrowseRoute = 0x1000;
 constexpr uint16_t SpecialBrowseRoute = CurveBrowseRoute | LogicalBrowseRoute;
 constexpr uint16_t FlightBrowseRoute = 0x0800;
+// Curve and flight selectors never use both route bits.
+constexpr uint16_t GVarBrowseRoute = CurveBrowseRoute | FlightBrowseRoute;
+constexpr uint8_t GVarEditMarker = 0x70;
+constexpr unsigned GVarNameParts = (LEN_GVAR_NAME + 1) / 2;
+enum GVarField : uint8_t {
+  GVarUnit = 1, GVarPrecision, GVarMinimum, GVarMaximum, GVarPopup,
+  GVarReference = 8, GVarLocalValue = 24, GVarName = 40
+};
+static_assert(MAX_GVARS <= 16 && MAX_FLIGHT_MODES <= 16);
 constexpr uint16_t FlightInverted = 0x0400;
 constexpr uint16_t FlightTrimQuery = 0xc000;
 constexpr uint8_t FlightEditMarker = 0x60;
@@ -1523,8 +1532,81 @@ uint8_t applyFlightEdit(const uint8_t (&request)[7])
   return Applied;
 }
 
+#if defined(GVARS)
+unsigned gvarModeCount()
+{
+  return modelFMEnabled() ? MAX_FLIGHT_MODES : 1;
+}
+
+uint32_t gvarRevision(unsigned slot)
+{
+  uint32_t revision = rowRevision(g_model.gvars[slot], slot);
+  for (unsigned fm = 0; fm < gvarModeCount(); ++fm)
+    revision = (revision ^ uint16_t(GVAR_VALUE(slot, fm))) * 16777619u;
+  return revision & FlightRevisionMask;
+}
+
+uint8_t applyGVarEdit(const uint8_t (&request)[7])
+{
+  const unsigned slot = request[1] & 0xf;
+  const unsigned field = request[2] & 0x3f;
+  const uint32_t revision = uint32_t(request[4]) | uint32_t(request[5]) << 8 |
+                            uint32_t(request[2] >> 6) << 16;
+  const int16_t value = int16_t(uint16_t(request[3]) | uint16_t(request[6]) << 8);
+  MixerExclusion lock;
+  if (modelMayBeLive()) return Live;
+  if (!modelGVEnabled() || slot >= MAX_GVARS) return Invalid;
+  if (gvarRevision(slot) != revision) return Stale;
+  auto& config = g_model.gvars[slot];
+  const auto minimum = gvarMinimum(slot);
+  const auto maximum = gvarMaximum(slot);
+  if (field >= GVarName && field < GVarName + GVarNameParts) {
+    const unsigned part = field - GVarName;
+    const auto result = applyLineName(config.name, LEN_GVAR_NAME, slot, 0xc8 | part,
+                                      part, uint16_t(value), revision, GVarNameParts);
+    if (result != Applied || part + 1 < GVarNameParts) return result;
+  } else if (field >= GVarReference && field < GVarReference + gvarModeCount()) {
+    const unsigned fm = field - GVarReference;
+    if (value >= int(gvarModeCount())) return Invalid;
+    return setGVarReference(slot, fm, value) ? Applied : Invalid;
+  } else if (field >= GVarLocalValue && field < GVarLocalValue + gvarModeCount()) {
+    const unsigned fm = field - GVarLocalValue;
+    if (gvarReferenceMode(slot, fm) >= 0 || value < minimum || value > maximum) return Invalid;
+    setGVarValue(slot, value, fm);
+    return Applied;
+  } else if (field == GVarMinimum || field == GVarMaximum) {
+    if (field == GVarMinimum) {
+      if (value < GVAR_MIN || value > maximum) return Invalid;
+      config.min = value - GVAR_MIN;
+    } else {
+      if (value < minimum || value > GVAR_MAX) return Invalid;
+      config.max = GVAR_MAX - value;
+    }
+    for (unsigned fm = 0; fm < MAX_FLIGHT_MODES; ++fm) {
+      if (gvarReferenceMode(slot, fm) < 0) {
+        GVAR_VALUE(slot, fm) = limit(gvarMinimum(slot), GVAR_VALUE(slot, fm), gvarMaximum(slot));
+      }
+    }
+  } else {
+    if (value != 0 && value != 1) return Invalid;
+    switch (field) {
+      case GVarUnit: config.unit = value; break;
+      case GVarPrecision: config.prec = value; break;
+      case GVarPopup: config.popup = value; break;
+      default: return Invalid;
+    }
+  }
+  storageDirty(EE_MODEL);
+  return Applied;
+}
+#endif
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
+#if defined(GVARS)
+  if (request[0] == 0xff && (request[1] & 0xf0) == GVarEditMarker)
+    return applyGVarEdit(request);
+#endif
   if (request[0] == 0xff && (request[1] & 0xf0) == FlightEditMarker)
     return applyFlightEdit(request);
   if (request[0] == 0xff && (request[1] & 0xf0) == SpecialEdit)
@@ -1650,6 +1732,9 @@ unsigned pageSize(uint8_t page)
     case LogicalSwitches: return modelLSEnabled() ? MAX_LOGICAL_SWITCHES : 0;
     case SpecialFunctions: return modelSFEnabled() ? MAX_SPECIAL_FUNCTIONS : 0;
     case FlightModePage: return modelFMEnabled() ? MAX_FLIGHT_MODES : 0;
+#if defined(GVARS)
+    case GlobalVariables: return modelGVEnabled() ? MAX_GVARS : 0;
+#endif
     default: return 0;
   }
 }
@@ -2212,10 +2297,66 @@ void fillFlightTrimChoices(Row& row, unsigned slot, unsigned trim)
   row.number(TRIM_MODE_3POS);
 }
 
+#if defined(GVARS)
+void fillGVarSpec(Row& row, unsigned slot)
+{
+  GVarData config{};
+  struct ModeValue {
+    int parent;
+    int effective;
+    unsigned choices;
+  } values[MAX_FLIGHT_MODES];
+  unsigned count;
+  uint32_t revision;
+  {
+    MixerExclusion lock;
+    config = g_model.gvars[slot];
+    revision = gvarRevision(slot);
+    count = gvarModeCount();
+    for (unsigned fm = 0; fm < count; ++fm) {
+      unsigned choices = 0;
+      for (unsigned parent = 0; parent < count; ++parent)
+        if (isGVarReferenceAvailable(slot, fm, parent)) choices |= 1u << parent;
+      values[fm] = {gvarReferenceMode(slot, fm), getGVarValue(slot, fm), choices};
+    }
+  }
+  row.number(slot);
+  row.number(revision);
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.add(config.name, LEN_GVAR_NAME);
+  row.number(LEN_GVAR_NAME);
+  row.number(config.unit);
+  row.number(config.prec);
+  row.number(config.popup);
+  row.signedNumber(GVAR_MIN + config.min);
+  row.signedNumber(GVAR_MAX - config.max);
+  row.signedNumber(GVAR_MIN);
+  row.signedNumber(GVAR_MAX);
+  for (unsigned fm = 0; fm < count; ++fm) {
+    row.signedNumber(values[fm].parent);
+    row.signedNumber(values[fm].effective);
+    row.number(values[fm].choices);
+  }
+}
+#endif
+
 void fillRow(Row& row, uint8_t page, uint16_t index)
 {
   char text[64];
   switch (page) {
+#if defined(GVARS)
+    case GlobalVariables: {
+      const auto& config = g_model.gvars[index];
+      row.number(index);
+      row.add(config.name, LEN_GVAR_NAME);
+      const auto fm = getFlightMode();
+      row.signedNumber(getGVarValue(index, fm));
+      row.number(config.prec);
+      row.number(config.unit);
+      row.number(fm);
+      break;
+    }
+#endif
     case FlightModePage: {
       const auto& mode = *flightModeAddress(index);
       row.number(index);
@@ -2356,6 +2497,11 @@ void bluetoothPrepareRioBrowse()
     if (browse.page == Telemetry && (browse.next & SpecialBrowseRoute) == SpecialBrowseRoute) {
       browse.page = SpecialFunctions;
       browse.next &= ~SpecialBrowseRoute;
+#if defined(GVARS)
+    } else if (browse.page == Telemetry && (browse.next & GVarBrowseRoute) == GVarBrowseRoute) {
+      browse.page = GlobalVariables;
+      browse.next &= ~GVarBrowseRoute;
+#endif
     } else if (browse.page == Telemetry && (browse.next & CurveBrowseRoute)) {
       browse.page = Curves;
       browse.next &= ~CurveBrowseRoute;
@@ -2396,6 +2542,15 @@ void bluetoothPrepareRioBrowse()
       sensorFocus = -1;
       sensorLiveEnd = 0;
     }
+#if defined(GVARS)
+    if (browse.page == GlobalVariables && (browse.next & MixSpecOffset)) {
+      previewSlot = -1;
+      const unsigned slot = browse.next & ~MixSpecOffset;
+      if (slot < pageSize(GlobalVariables)) fillGVarSpec(browse.row, slot);
+      else browse.status = 1;
+      browse.next = pageSize(GlobalVariables);
+    } else
+#endif
     if (browse.page == FlightModePage && (browse.next & FlightTrimQuery) == FlightTrimQuery) {
       previewSlot = -1;
       const unsigned slot = browse.next & 0xf, trim = (browse.next >> 4) & 7;

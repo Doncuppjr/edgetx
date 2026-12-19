@@ -24,15 +24,57 @@
 uint8_t gvarDisplayTimer = 0;
 uint8_t gvarLastChanged = 0;
 
-uint8_t getGVarFlightMode(uint8_t fm, uint8_t gv) // TODO change params order to be consistent!
+int16_t gvarMinimum(unsigned gv)
 {
-  for (uint8_t i=0; i<MAX_FLIGHT_MODES; i++) {
-    if (fm == 0) return 0;
-    int16_t val = GVAR_VALUE(gv, fm);
-    if (val <= GVAR_MAX) return fm;
-    uint8_t result = val-GVAR_MAX-1;
-    if (result >= fm) result++;
-    fm = result;
+  return GVAR_MIN + g_model.gvars[gv].min;
+}
+
+int16_t gvarMaximum(unsigned gv)
+{
+  return GVAR_MAX - g_model.gvars[gv].max;
+}
+
+int gvarReferenceMode(unsigned gv, unsigned fm)
+{
+  if (fm == 0) return -1;
+  const int value = GVAR_VALUE(gv, fm);
+  if (value <= GVAR_MAX) return -1;
+  int parent = value - GVAR_MAX - 1;
+  if (parent >= int(fm)) ++parent;
+  return parent;
+}
+
+bool isGVarReferenceAvailable(unsigned gv, unsigned fm, unsigned parent)
+{
+  if (gv >= MAX_GVARS || fm == 0 || fm >= MAX_FLIGHT_MODES) return false;
+  for (unsigned depth = 0; depth < MAX_FLIGHT_MODES; ++depth) {
+    if (parent == fm || parent >= MAX_FLIGHT_MODES) return false;
+    const int next = gvarReferenceMode(gv, parent);
+    if (next < 0) return true;
+    parent = next;
+  }
+  return false;
+}
+
+bool setGVarReference(unsigned gv, unsigned fm, int parent)
+{
+  if (gv >= MAX_GVARS || fm >= MAX_FLIGHT_MODES || parent < -1) return false;
+  if (parent >= 0 && !isGVarReferenceAvailable(gv, fm, parent)) return false;
+  const int oldParent = gvarReferenceMode(gv, fm);
+  if (oldParent == parent) return true;
+  GVAR_VALUE(gv, fm) = parent < 0 ? limit(gvarMinimum(gv), getGVarValue(gv, fm), gvarMaximum(gv))
+                   : GVAR_MAX + 1 + parent - (unsigned(parent) > fm ? 1 : 0);
+  storageDirty(EE_MODEL);
+  return true;
+}
+
+uint8_t getGVarFlightMode(uint8_t fm, uint8_t gv)
+{
+  for (unsigned depth = 0; depth < MAX_FLIGHT_MODES && fm < MAX_FLIGHT_MODES; ++depth) {
+    const int parent = gvarReferenceMode(gv, fm);
+    if (parent < 0) return fm;
+    if (parent >= MAX_FLIGHT_MODES) break;
+    fm = parent;
   }
   return 0;
 }
