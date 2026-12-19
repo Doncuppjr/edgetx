@@ -1,4 +1,20 @@
-# TX15, ANCHOR and YACHT bench reproduction
+# EdgeTX, ANCHOR, YACHT and RIO integration
+
+## Current Mk3 reference bench
+
+| Component | Reference configuration |
+| --- | --- |
+| EdgeTX radio | RadioMaster TX16S Mk3. AUX2 is USART3 and is assigned to Bluetooth module. The bench saves USB Serial with CLI for unattended updates through AiPal. |
+| Anchor | XIAO nRF54L15 on NCS 3.4.3. Early capabilities are queried at 57,600 baud and the verified reference selects 4 Mbaud. Use an nRF54LM20A or nRF52840 build appropriate to the installed module. |
+| Yacht | XIAO nRF54L15 Sense with external 7Semi BMM350 on the bench. The public Yacht release targets XIAO nRF52840 Sense. Reference tracking is 2.5 ms SCI on LE 2M. |
+| RIO | Android on the Fold3. Boomer and WipperSnapper share model controls, validation, save and readback. The Mk3 supplies Monitor at 200 Hz to Anchor and the phone link uses its negotiated interval. |
+| Audio | RIO can render radio cue IDs through the phone. Matching Anchor firmware also supports the separate nice!nano speaker receiver and selected direct LE Audio bench configurations. |
+
+Open **SYS → Tools → Bluetooth** to choose the tracker, trainer and audio roles. Use a matching [Anchor build and harness](https://github.com/Doncuppjr/anchor/blob/main/BOM.md), [Yacht firmware and sensor](https://github.com/Doncuppjr/yacht), and [RIO APK](https://github.com/Doncuppjr/rio). The radio owns the model, mixer and RF timing. RIO uses native views and the radio's model APIs over Anchor BLE. Live samples can coalesce to the latest source-stamped value. Settings and edits require an acknowledged transaction and fresh readback. UE interoperability is optional.
+
+The [EdgeTX firmware workflow](https://github.com/Doncuppjr/edgetx/actions/workflows/build_fw.yml) packages the standard target builds and separate TX15 and Mk3 Anchor Bluetooth artifacts. Use a bench-enabled image for the unattended UF2 lifecycle. Start from the verified source and build on rtx3090. AiPal verifies the image, flashes it and checks that USB CLI returns. [Bench workflow](https://github.com/Doncuppjr/edgetx/blob/main/AGENTS.md)
+
+## Original TX15 bench reproduction
 
 This integration is maintained in the [Doncuppjr EdgeTX fork](https://github.com/Doncuppjr/edgetx).
 It includes local changes awaiting EdgeTX upstream acceptance. Both the [tested fork main build](https://github.com/Doncuppjr/edgetx/tree/6800f84eb8753890c7090562cd590663e9719098)

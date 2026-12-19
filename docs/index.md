@@ -24,3 +24,4 @@ EdgeTX is an open-source firmware for RC radio transmitters. This documentation 
 | [Building — Windows](building/windows.md) | Native Windows build using Visual Studio + Ninja |
 | [Unbrick your radio](troubleshooting/unbrick.md) | Recover from a failed flash using STM32CubeProgrammer |
 | [Radio Specifications](hardware/radio-specs.md) | Hardware specs for supported radios |
+| [RIO, Anchor and Yacht integration](demos/TX15-ANCHOR-YACHT-PIPELINE.md) | Current Mk3 reference and TX15 bench reproduction |

@@ -12,7 +12,7 @@ radios can turn the dial on Overview to show additional position details.
 
 Overview and CSV logging use getTxGPS() for the internal receiver.
 Satellites and Sky plot require the UBX NAV-SAT Lua binding. Settings uses
-the receiver configuration bindings, currently supplied by this TX15 firmware build.
+the receiver configuration bindings. This fork has hardware coverage on the TX15 and TX16S Mk3. Availability follows the receiver protocol and compatible onboard or AUX GPS path.
 
 - **Overview** shows the navigation fix, position, HDOP, satellite totals
   and strongest reported signal.
@@ -28,8 +28,7 @@ the receiver configuration bindings, currently supplied by this TX15 firmware bu
 - **Settings** shows the receiver's readback for GPS, Galileo, BeiDou,
   GLONASS, QZSS, SBAS, the navigation rate, and UART baud. Turn the dial to
   select a row, press **ENTER** to edit, turn to choose, then press
-  **ENTER** again to apply. **EXIT** cancels an edit. The measured position
-  rate is shown separately from the configured rate. Confirmed changes are
+  **ENTER** again to apply. **EXIT** cancels an edit. The measured navigation rate uses receiver epoch timestamps and is shown separately from the configured rate. It can update before a position fix. Confirmed changes are
   saved on the radio SD card under /RADIO and restored when UBX GPS connects
   after boot. Receiver writes use RAM. The saved baud is tried with the
   verified handshake. If 230400 fails, EdgeTX tries 115200 while retaining
@@ -64,3 +63,5 @@ settling delay, and checks the receiver's baud setting by readback at the
 new speed. If verification fails it tries to return both ends to 115200.
 Use `gps baud 115200` to switch back by request. The measured NAV-PVT
 interval in `gps status` can be used to verify a navigation-rate request.
+
+RIO also shows live satellite rows and receiver readback over Anchor BLE. Use the radio's GPS tool when checking receiver communication directly. [Mk3 reference and data path](../demos/TX15-ANCHOR-YACHT-PIPELINE.md)
