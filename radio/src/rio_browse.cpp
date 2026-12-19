@@ -5,6 +5,7 @@
 
 #if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
 #include "edgetx.h"
+#include "hal/usb_driver.h"
 #include "bluetooth_driver.h"
 #include "storage/modelslist.h"
 #include "strhelpers.h"
@@ -179,7 +180,7 @@ bool modelMayBeLive()
   return false;
 }
 
-enum EditResult : uint8_t { Applied, Stale, Invalid, Live };
+enum EditResult : uint8_t { Applied, Stale, Invalid, Live, SaveFailed, StorageUnavailable };
 
 template <typename Line>
 EditResult applyLineEdit(Line& line, bool available, uint8_t index, uint32_t revision,
@@ -750,6 +751,17 @@ uint8_t applyEdit(const uint8_t (&request)[7])
   return result;
 }
 
+uint8_t applyAndSaveEdit(const uint8_t (&request)[7])
+{
+  if (!sdMounted() || usbPluggedInStorageMode()) return StorageUnavailable;
+  const auto result = applyEdit(request);
+  if (result != Applied || !(storageDirtyMsk & EE_MODEL)) return result;
+
+  // Deferred model writes pause while USB Serial is attached.
+  storageCheck(true);
+  return storageDirtyMsk & EE_MODEL ? SaveFailed : Applied;
+}
+
 template <typename Line>
 void addEditFields(Row& row, const Line& line, uint8_t index, uint32_t revisionMask)
 {
@@ -1089,7 +1101,7 @@ void bluetoothPrepareRioBrowse()
     result[0] = 1;
     result[1] = 10;
     result[2] = edit[0] == 0xff && (edit[1] & 0xe0) == 0x80
-        ? rioModelFilesCommand(edit, result + 10, now, modelMayBeLive()) : applyEdit(edit);
+        ? rioModelFilesCommand(edit, result + 10, now, modelMayBeLive()) : applyAndSaveEdit(edit);
     memcpy(result + 3, edit, sizeof(edit));
     resultAt = now;
     resultPending = !bluetoothQueueRioBrowse(result);
