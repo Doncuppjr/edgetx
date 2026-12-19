@@ -359,9 +359,9 @@ int intpol(int x, uint8_t idx) // -100, -75, -50, -25, 0 ,25 ,50, 75, 100
       }
     } else {
       uint16_t d = (RESX * 2) / (count - 1);
-      i = (uint16_t)x / d;
+      i = std::min<int>((uint16_t)x / d, count - 2);
       a = i * d;
-      b = a + d;
+      b = i == count - 2 ? 2 * RESX : a + d;
     }
     erg = (int16_t)points[i] * (RESX / 4) +
           ((int32_t)(x - a) * (points[i + 1] - points[i]) * (RESX / 4)) /

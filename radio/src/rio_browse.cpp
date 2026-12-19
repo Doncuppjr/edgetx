@@ -1358,8 +1358,8 @@ void fillCurveSpec(Row& row, unsigned index)
   row.number(curve.smooth);
   row.number(count);
   row.number(MAX_POINTS_PER_CURVE);
-  row.add(STR_CURVE_TYPES[CURVE_TYPE_STANDARD]);
-  row.add(STR_CURVE_TYPES[CURVE_TYPE_CUSTOM]);
+  row.add(STR_CURVE_TYPES[CURVE_TYPE_STANDARD], 13);
+  row.add(STR_CURVE_TYPES[CURVE_TYPE_CUSTOM], 13);
 
   char coordinates[MAX_POINTS_PER_CURVE * 4];
   for (int i = 0; i < count; ++i) {
