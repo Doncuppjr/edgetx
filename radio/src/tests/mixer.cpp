@@ -121,6 +121,26 @@ TEST_F(MixerTest, throttleInvert)
   EXPECT_EQ(channelOutputs[THR_CHAN], -1024);
 }
 
+TEST_F(TrimsTest, FlightModeTrimInheritanceRejectsCycles)
+{
+  auto& fm0 = flightModeAddress(0)->trim[0];
+  auto& fm1 = flightModeAddress(1)->trim[0];
+  auto& fm2 = flightModeAddress(2)->trim[0];
+  fm0.mode = 0;
+  fm0.value = 9;
+  ASSERT_TRUE(isFlightTrimModeAvailable(1, 0, 1));  // Add to FM0.
+  fm1.mode = 1;
+  fm1.value = 15;
+  ASSERT_TRUE(isFlightTrimModeAvailable(2, 0, 2));  // Inherit FM1.
+  fm2.mode = 2;
+  EXPECT_EQ(getTrimValue(2, 0), 24);
+  EXPECT_FALSE(isFlightTrimModeAvailable(1, 0, 4));  // Would inherit FM2.
+  EXPECT_FALSE(isFlightTrimModeAvailable(1, 0, 3));  // Add to self.
+  EXPECT_TRUE(isFlightTrimModeAvailable(1, 0, 2));   // Own value.
+  EXPECT_TRUE(isFlightTrimModeAvailable(0, 0, TRIM_MODE_NONE));
+  EXPECT_FALSE(isFlightTrimValueEditable(1, TRIM_MODE_3POS));
+}
+
 TEST_F(TrimsTest, throttleTrim)
 {
   g_model.thrTrim = 1;
