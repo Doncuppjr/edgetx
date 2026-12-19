@@ -34,7 +34,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage, RfModules, TrainerPage };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions, FlightModePage, GlobalVariables, TimerPage, ModelSetupPage, RfModules, TrainerPage, ModelMetadata };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -92,6 +92,14 @@ enum TrainerField : uint8_t {
   TrainerModeField = 1, TrainerFirstChannel, TrainerLastChannel, TrainerFrameLength,
   TrainerPulseDelay, TrainerPolarity, TrainerFieldCount
 };
+
+constexpr uint16_t MetadataRoute = 0x0400;
+constexpr unsigned MetadataImages = 256;
+constexpr unsigned MetadataLimit = 1024;
+constexpr uint8_t MetadataEditMarker = 0x33;
+constexpr unsigned MetadataNameParts = (LEN_MODEL_NAME + 1) / 2;
+constexpr unsigned MetadataLabel = 0x20, MetadataImage = 0x21;
+
 constexpr uint8_t SetupEditMarker = 0x30;
 constexpr unsigned SetupThrottle = 0x100, SetupTrims = 0x200, SetupWarnings = 0x300;
 constexpr unsigned SetupSwitches = 0x320, SetupPots = 0x380;
@@ -2416,8 +2424,184 @@ void fillTrainerRow(Row& row, unsigned cursor)
   }
 }
 
+
+#if defined(STORAGE_MODELSLIST) && LEN_BITMAP_NAME > 0
+struct ImageChoices {
+  char names[RowsPerRead][LEN_BITMAP_NAME + 1];
+  unsigned count = 0;
+  unsigned next = 0;
+  unsigned generation = 0;
+  bool more = false;
+};
+ImageChoices modelImages;
+struct StagedModelName {
+  char name[LEN_MODEL_NAME] = {};
+  uint32_t model = 0;
+  uint16_t revision = 0;
+  unsigned next = 0;
+  tmr10ms_t started = 0;
+};
+StagedModelName stagedModelName;
+
+uint16_t metadataRevision()
+{
+  const auto model = activeModelId();
+  uint16_t rev = model ^ (model >> 16);
+  rev ^= rowRevision(g_model.header.name, MetadataEditMarker);
+  rev ^= rowRevision(g_model.header.bitmap, MetadataImage);
+  rev ^= rowRevision(g_model.header.labels, MetadataLabel);
+  for (const auto& label : modelCellManager.getLabels()) {
+    for (unsigned char c : label) rev = uint16_t((rev ^ c) * 251u);
+    rev = uint16_t((rev ^ 0xffu) * 251u);
+  }
+  return rev;
+}
+
+void loadModelImages(unsigned start)
+{
+  modelImages.count = 0;
+  modelImages.next = start;
+  modelImages.more = false;
+  modelImages.generation = (modelImages.generation + 1) & 0xfff;
+  if (!sdMounted() || usbPluggedInStorageMode()) return;
+  if (!start) {
+    modelImages.names[modelImages.count++][0] = 0;
+    modelImages.next = 1;
+  }
+  DIR dir;
+  if (f_opendir(&dir, BITMAPS_PATH) != FR_OK) return;
+  FILINFO info;
+  unsigned index = 1;
+  while (f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
+    if ((info.fattrib & (AM_HID | AM_SYS | AM_DIR)) || info.fname[0] == '.') continue;
+    uint8_t len, extLen;
+    auto ext = getFileExtension(info.fname, 0, 0, &len, &extLen);
+    if (!ext || !isExtensionMatching(ext, BITMAPS_EXT) || len <= extLen ||
+        len - extLen > LEN_BITMAP_NAME) continue;
+    if (index++ < start) continue;
+    if (modelImages.count == RowsPerRead) {
+      modelImages.more = modelImages.next < MetadataLimit - MetadataImages;
+      break;
+    }
+    auto& name = modelImages.names[modelImages.count++];
+    memcpy(name, info.fname, len - extLen);
+    name[len - extLen] = 0;
+    ++modelImages.next;
+  }
+  f_closedir(&dir);
+}
+
+unsigned metadataEnd(unsigned first)
+{
+  if (!first) return 1;
+  if (first >= MetadataImages) return MetadataImages + modelImages.count;
+  return 1 + std::min<unsigned>(MetadataImages - 1, modelCellManager.getLabels().size());
+}
+
+void fillMetadataRow(Row& row, unsigned index)
+{
+  row.number(metadataRevision());
+  if (!index) {
+    row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+    row.add(g_model.header.name, LEN_MODEL_NAME);
+    row.number(LEN_MODEL_NAME);
+    row.add(g_model.header.bitmap, LEN_BITMAP_NAME);
+    row.add(g_model.header.labels, LABELS_LENGTH);
+  } else if (index < MetadataImages) {
+    const auto& label = modelCellManager.getLabels()[index - 1];
+    auto* cell = modelCellManager.getCurrentModel();
+    row.number(index - 1);
+    row.add(label.c_str(), 100);
+    row.number(cell && cell->hasLabel(label));
+  } else {
+    const unsigned slot = index - MetadataImages;
+    row.number((modelImages.generation << 4) | slot);
+    row.add(modelImages.names[slot], LEN_BITMAP_NAME);
+  }
+}
+
+uint8_t applyMetadataEdit(const uint8_t (&request)[7])
+{
+  unsigned field = request[2];
+  uint16_t value = request[3] | uint16_t(request[4]) << 8;
+  uint16_t revision = request[5] | uint16_t(request[6]) << 8;
+  auto* cell = modelCellManager.getCurrentModel();
+  if (!cell) return Invalid;
+  if (modelMayBeLive()) return Live;
+  if (metadataRevision() != revision) return Stale;
+  if (field < MetadataNameParts) {
+    const auto now = get_tmr10ms();
+    auto& edit = stagedModelName;
+    if (!field) {
+      edit = {};
+      edit.model = activeModelId();
+      edit.revision = revision;
+      edit.started = now;
+    }
+    if (field != edit.next || edit.model != activeModelId() ||
+        edit.revision != revision || tmr10ms_t(now - edit.started) > 1000) {
+      edit = {};
+      return Stale;
+    }
+    for (unsigned offset = 0; offset < 2 && field * 2 + offset < LEN_MODEL_NAME; ++offset) {
+      const uint8_t c = value >> (offset * 8);
+      if (c && (c < ' ' || c > '~')) {
+        edit = {};
+        return Invalid;
+      }
+      edit.name[field * 2 + offset] = c;
+    }
+    if (++edit.next < MetadataNameParts) return Applied;
+    // Reject ambiguous data after the first terminator.
+    bool ended = false;
+    for (const char c : edit.name) {
+      if (!c) ended = true;
+      else if (ended) { edit = {}; return Invalid; }
+    }
+    {
+      MixerExclusion lock;
+      if (modelMayBeLive() || metadataRevision() != revision) { edit = {}; return Stale; }
+      memcpy(g_model.header.name, edit.name, sizeof(edit.name));
+    }
+    edit = {};
+    modelCellManager.updateCurrentModelCell();
+  } else if (field == MetadataLabel) {
+    const auto index = value & 0x7fff;
+    const bool selected = value & 0x8000;
+    const auto& labels = modelCellManager.getLabels();
+    if (unsigned(index) >= labels.size()) return Stale;
+    const auto label = labels[index];
+    if (selected == cell->hasLabel(label)) return Applied;
+    if (selected) {
+      if (modelCellManager.addLabelToModel(label, cell, true)) return Invalid;
+    } else {
+      modelCellManager.removeLabelFromModel(label, cell);
+    }
+  } else if (field == MetadataImage) {
+    const unsigned slot = value & 0xf;
+    if (value >> 4 != modelImages.generation || slot >= modelImages.count) return Stale;
+    const auto* name = modelImages.names[slot];
+    if (*name && !isFilePatternAvailable(BITMAPS_PATH, name, BITMAPS_EXT)) return Stale;
+    {
+      MixerExclusion lock;
+      if (modelMayBeLive() || metadataRevision() != revision) return Stale;
+      strncpy(g_model.header.bitmap, name, LEN_BITMAP_NAME);
+    }
+    modelCellManager.updateCurrentModelCell();
+  } else {
+    return Invalid;
+  }
+  storageDirty(EE_MODEL);
+  return Applied;
+}
+#endif
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
+#if defined(STORAGE_MODELSLIST) && LEN_BITMAP_NAME > 0
+  if (request[0] == 0xff && request[1] == MetadataEditMarker)
+    return applyMetadataEdit(request);
+#endif
 #if defined(GVARS)
   if (request[0] == 0xff && (request[1] & 0xf0) == GVarEditMarker)
     return applyGVarEdit(request);
@@ -2503,6 +2687,13 @@ uint8_t applyAndSaveEdit(const uint8_t (&request)[7])
 {
   if (!sdMounted() || usbPluggedInStorageMode()) return StorageUnavailable;
   const auto result = applyEdit(request);
+#if defined(STORAGE_MODELSLIST) && LEN_BITMAP_NAME > 0
+  if (request[0] == 0xff && request[1] == MetadataEditMarker) {
+    if (result != Applied || unsigned(request[2]) + 1 < MetadataNameParts) return result;
+    storageCheck(true);
+    return storageDirtyMsk & (EE_MODEL | EE_LABELS) ? SaveFailed : Applied;
+  }
+#endif
   if (result != Applied || !(storageDirtyMsk & EE_MODEL)) return result;
   const int flightField = request[2] & 0x3f;
   if (request[0] == 0xff && (request[1] & 0xf0) == FlightEditMarker &&
@@ -2570,6 +2761,9 @@ bool rowAvailable(uint8_t page, uint16_t index)
     case Mixes: return mixLineExists(*mixAddress(index));
     case Telemetry: return g_model.telemetrySensors[index].isAvailable();
     case Curves: return validCurve(index);
+#if defined(STORAGE_MODELSLIST) && LEN_BITMAP_NAME > 0
+    case ModelMetadata: return true;
+#endif
     case ModelSetupPage: return setupRowAvailable(index);
     case RfModules: return rfRowAvailable(index);
     case TrainerPage: return trainerRowAvailable(index);
@@ -3298,6 +3492,11 @@ void fillRow(Row& row, uint8_t page, uint16_t index)
     case RfModules:
       fillRfRow(row, index);
       break;
+#if defined(STORAGE_MODELSLIST) && LEN_BITMAP_NAME > 0
+    case ModelMetadata:
+      fillMetadataRow(row, index);
+      break;
+#endif
     case ModelSetupPage:
       fillSetupRow(row, index);
       break;
@@ -3446,6 +3645,16 @@ void bluetoothPrepareRioBrowse()
     browse.token = request;
     browse.page = request >> 8;
     browse.next = request >> 16;
+#if defined(STORAGE_MODELSLIST) && LEN_BITMAP_NAME > 0
+    if (browse.page == Telemetry && (browse.next & 0xfc00) == MetadataRoute) {
+      browse.page = ModelMetadata;
+      browse.next &= MetadataLimit - 1;
+      if (browse.next >= MetadataImages) {
+        loadModelImages(browse.next - MetadataImages);
+        browse.next = MetadataImages;
+      }
+    } else
+#endif
     if (browse.page == Telemetry && (browse.next & SpecialBrowseRoute) == SpecialBrowseRoute) {
       browse.page = SpecialFunctions;
       browse.next &= ~SpecialBrowseRoute;
@@ -3654,7 +3863,11 @@ void bluetoothPrepareRioBrowse()
   const auto specialKind = SpecialChoices((browse.specialQuery >> 9) & 7);
   const bool switchChoices = browse.switchQuery != 0;
   const auto switchChoice = [&](unsigned index) { return (browse.switchQuery & BrowseSwitchInverted) ? -int(index) : int(index); };
-  const unsigned end = browse.page == ModelSetupPage ? setupPageEnd(browse.first) :
+  const unsigned end =
+#if defined(STORAGE_MODELSLIST) && LEN_BITMAP_NAME > 0
+                       browse.page == ModelMetadata ? metadataEnd(browse.first) :
+#endif
+                       browse.page == ModelSetupPage ? setupPageEnd(browse.first) :
                        browse.page == RfModules ? rfPageEnd(browse.first) :
                        browse.page == TrainerPage ? trainerPageEnd(browse.first) :
                        switchChoices ? unsigned(SWSRC_LAST_IN_MIXES) + 1 :
@@ -3696,7 +3909,17 @@ void bluetoothPrepareRioBrowse()
     }
   }
   if (!browse.row.length || browse.status) {
-    const uint16_t next = specialFileChoices ? SpecialFileQuery | specialFiles.next :
+    const bool imageChoices =
+#if defined(STORAGE_MODELSLIST) && LEN_BITMAP_NAME > 0
+        browse.page == ModelMetadata && browse.first >= MetadataImages;
+    const auto imageNext = MetadataImages + modelImages.next;
+    const auto imageMore = modelImages.more;
+#else
+        false;
+    const unsigned imageNext = 0;
+    const bool imageMore = false;
+#endif
+    const uint16_t next = imageChoices ? imageNext : specialFileChoices ? SpecialFileQuery | specialFiles.next :
                            browse.next | (switchChoices ? browse.switchQuery & ~0x03ff :
                                          specialChoices ? browse.specialQuery & ~SpecialChoiceIndex :
                                          logicalChoices ? browse.logicalQuery & ~LogicalChoiceIndex :
@@ -3704,7 +3927,7 @@ void bluetoothPrepareRioBrowse()
                                          choices ? browse.mixQuery & (~ChoiceIndexMask |
                                              ((inputChoices || linkedSource) ? TelemetrySourceChoices | LinkedSourceChoices : 0)) : 0);
     const uint8_t packet[20] = {1, 9, browse.token, browse.page, browse.count,
-                                uint8_t(!browse.status && (specialFileChoices ? specialFiles.more : browse.next < end)),
+                                uint8_t(!browse.status && (imageChoices ? imageMore : specialFileChoices ? specialFiles.more : browse.next < end)),
                                 uint8_t(next), uint8_t(next >> 8), browse.status};
     if (bluetoothQueueRioBrowse(packet)) {
       if (!browse.status && browse.page == Telemetry && browse.first < SensorChoiceQuery) {
