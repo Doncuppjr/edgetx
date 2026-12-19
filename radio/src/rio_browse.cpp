@@ -1917,7 +1917,7 @@ void fillSetupRow(Row& row, unsigned cursor)
   row.number(setupRevision());
   row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
   row.signedNumber(spec.value);
-  row.add(spec.label);
+  row.add(spec.label, 40);
   row.number(spec.kind);
   row.signedNumber(spec.min);
   row.signedNumber(spec.max);
