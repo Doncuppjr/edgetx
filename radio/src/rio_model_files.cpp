@@ -13,6 +13,7 @@
 #include "gui/colorlcd/model/model_select.h"
 #include "storage/modelslist.h"
 #include "storage/sdcard_common.h"
+#include "thirdparty/lz4/lz4.h"
 
 namespace {
 enum Status : uint8_t { Applied, NotFound, Invalid, Live, Storage, Unsupported };
@@ -35,6 +36,7 @@ struct Transfer {
   unsigned size = 0;
   unsigned written = 0;
   unsigned sequence = 0;
+  unsigned expandedSize = 0;
   tmr10ms_t touched = 0;
   bool restoring = false;
 
@@ -120,9 +122,24 @@ uint8_t backupModelFile(ModelCell* model, uint8_t* reply, tmr10ms_t now)
     transfer.clear();
     return Storage;
   }
+  auto* workspace = malloc(LZ4_sizeofState());
+  auto* packed = static_cast<uint8_t*>(malloc(transfer.size));
+  if (workspace && packed) {
+    const auto length = LZ4_compress_fast_extState(workspace,
+        reinterpret_cast<const char*>(transfer.data), reinterpret_cast<char*>(packed),
+        transfer.size, transfer.size - 1, 1);
+    if (length > 0) {
+      std::swap(transfer.data, packed);
+      transfer.expandedSize = transfer.size;
+      transfer.size = length;
+    }
+  }
+  free(workspace);
+  free(packed);
   putLe(reply, transfer.size, 2);
   putLe(reply + 2, fileCrc(), 4);
   reply[6] = Board;
+  putLe(reply + 7, transfer.expandedSize, 2);
   return Applied;
 }
 
@@ -199,13 +216,40 @@ uint8_t rioModelFilesCommand(const uint8_t (&request)[7], uint8_t* reply,
       transfer.touched = now;
       return Applied;
     }
-    case BeginRestore:
+    case BeginRestore: {
       if (request[4] != Board) return Unsupported;
-      return transfer.allocate(getLe(request + 2, 2), now, true) ? Applied : Storage;
+      const auto length = getLe(request + 2, 2);
+      const auto expanded = getLe(request + 5, 2);
+      if (expanded && expanded <= length) return Invalid;
+      if (!transfer.allocate(length, now, true)) return Storage;
+      transfer.expandedSize = expanded;
+      return Applied;
+    }
     case FinishRestore: {
       const bool intact = transfer.data && transfer.restoring && transfer.written == transfer.size &&
                           fileCrc() == getLe(request + 2, 4);
-      const uint8_t status = intact ? addModelFile(nullptr) : uint8_t(Invalid);
+      if (!intact) {
+        transfer.clear();
+        return Invalid;
+      }
+      if (transfer.expandedSize) {
+        auto* unpacked = static_cast<uint8_t*>(malloc(transfer.expandedSize));
+        if (!unpacked) {
+          transfer.clear();
+          return Storage;
+        }
+        const auto length = LZ4_decompress_safe(reinterpret_cast<const char*>(transfer.data),
+            reinterpret_cast<char*>(unpacked), transfer.size, transfer.expandedSize);
+        if (length != int(transfer.expandedSize)) {
+          free(unpacked);
+          transfer.clear();
+          return Invalid;
+        }
+        std::swap(transfer.data, unpacked);
+        free(unpacked);
+        transfer.size = length;
+      }
+      const auto status = addModelFile(nullptr);
       transfer.clear();
       return status;
     }
