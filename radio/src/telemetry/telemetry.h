@@ -36,6 +36,12 @@ inline bool TELEMETRY_STREAMING()
   return telemetryStreaming > 0;
 }
 
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+enum RioRfMetric : uint8_t { RioRfNoMetric, RioRfLinkQuality, RioRfRssi };
+void noteRioRfLink(uint8_t module, RioRfMetric metric, uint8_t value);
+RioRfMetric getRioRfLink(uint8_t module, uint8_t& value);
+#endif
+
 enum TelemetryStates {
   TELEMETRY_INIT,
   TELEMETRY_OK,

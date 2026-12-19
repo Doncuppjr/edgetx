@@ -287,6 +287,9 @@ void Bluetooth::processTrainerFrame(const uint8_t * buffer)
   }
 
   recordTrainerFrame();
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+  publishRioTrainerFrame(0, BLUETOOTH_TRAINER_CHANNELS);
+#endif
 }
 
 #if defined(UART4_POSE_AUDIO_BENCH)
@@ -348,6 +351,9 @@ void Bluetooth::processPoseFrame(const uint8_t* buffer)
   }
 #endif
   recordTrainerFrame();
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+  publishRioTrainerFrame(0, 3, RioTrainerYacht);
+#endif
 }
 #endif
 
@@ -1119,10 +1125,38 @@ void bluetoothPrepareRioModel()
                 (g_model.throttleReversed ? 4 : 0) |
                 (g_model.extendedLimits ? 8 : 0) |
                 (isModuleELRS(INTERNAL_MODULE) ? 16 : 0) |
-                (isModuleELRS(EXTERNAL_MODULE) ? 32 : 0);
+                (isModuleELRS(EXTERNAL_MODULE) ? 32 : 0) | 64;  // Model Trainer page.
+#if defined(USBJ_EX)
+  settings[3] |= 128;  // Model USB Joystick settings.
+#endif
   settings[4] = g_model.trainerData.mode;
   settings[5] = g_eeGeneral.stickMode + 1;
   settings[14] = getFlightMode();
+#if defined(GUI) && defined(COLORLCD)
+  settings[15] = MAX_INPUTS;
+  settings[16] = MAX_OUTPUT_CHANNELS;
+  settings[17] = 2;  // Input field editor version
+  settings[18] = 1;  // Extended Mixes editor
+#if defined(HELI)
+  if (modelHeliEnabled()) settings[18] |= 0x02;
+#endif
+#if defined(FUNCTION_SWITCHES)
+  settings[18] |= 0x04;
+#endif
+  settings[18] |= 0x08 | 0x10;  // Model Setup: Other and Model Notes.
+#if defined(LUA_MODEL_SCRIPTS)
+  if (modelCustomScriptsEnabled()) settings[18] |= 0x20;
+#endif
+  settings[19] = (modelCurvesEnabled() ? 1 : 0) | (modelLSEnabled() ? 2 : 0) |
+                 (modelSFEnabled() ? 4 : 0) | (modelFMEnabled() ? 8 : 0);
+#if defined(GVARS)
+  if (modelGVEnabled()) settings[19] |= 16;
+#endif
+  settings[19] |= 32 | 64;  // Timers and Model Setup.
+#if defined(HARDWARE_INTERNAL_MODULE) || defined(HARDWARE_EXTERNAL_MODULE)
+  settings[19] |= 128;  // RF Modules.
+#endif
+#endif
   const auto putModule = [&settings](unsigned offset, uint8_t index) {
     const auto& module = g_model.moduleData[index];
     settings[offset] = module.type;

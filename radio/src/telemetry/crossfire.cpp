@@ -301,6 +301,9 @@ void processCrossfireTelemetryFrame(uint8_t module, uint8_t* rxBuffer,
         }
         processCrossfireTelemetryValue(i, value);
         if (i == RX_QUALITY_INDEX) {
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+          noteRioRfLink(module, RioRfLinkQuality, value);
+#endif
           if (value) {
             telemetryData.rssi.set(value);
             telemetryStreaming = TELEMETRY_TIMEOUT10ms;
@@ -335,6 +338,9 @@ void processCrossfireTelemetryFrame(uint8_t module, uint8_t* rxBuffer,
         }
 
         trainerResetTimer();
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+        publishRioTrainerFrame(0, min(CROSSFIRE_CHANNELS_COUNT, MAX_TRAINER_CHANNELS));
+#endif
       }
       break;
 

@@ -274,6 +274,9 @@ void sportProcessTelemetryPacketWithoutCrc(uint8_t module, uint8_t origin, const
     uint8_t instance = physicalId + (origin << 5);
     if (dataId == RSSI_ID) {
       data = SPORT_DATA_U8(packet);
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+      noteRioRfLink(module, RioRfRssi, data);
+#endif
       if (data > 0) {
         telemetryStreaming = TELEMETRY_TIMEOUT10ms; // reset counter only if valid packets are being detected
         telemetryData.telemetryValid |= originMask;

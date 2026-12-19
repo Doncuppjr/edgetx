@@ -32,6 +32,32 @@
 #include "sensor_names.h"
 
 #include <list>
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+#include <atomic>
+
+static struct {
+  std::atomic<tmr10ms_t> last{0};
+  std::atomic<uint16_t> metric{0};
+} rioRfLinks[NUM_MODULES];
+
+void noteRioRfLink(uint8_t module, RioRfMetric metric, uint8_t value)
+{
+  if (module >= NUM_MODULES) return;
+  auto& link = rioRfLinks[module];
+  link.metric.store(uint16_t(metric) << 8 | value, std::memory_order_relaxed);
+  link.last.store(value ? get_tmr10ms() : 0, std::memory_order_release);
+}
+
+RioRfMetric getRioRfLink(uint8_t module, uint8_t& value)
+{
+  const auto& link = rioRfLinks[module];
+  const auto last = link.last.load(std::memory_order_acquire);
+  if (!last || tmr10ms_t(get_tmr10ms() - last) > TELEMETRY_TIMEOUT10ms) return RioRfNoMetric;
+  const auto metric = link.metric.load(std::memory_order_relaxed);
+  value = uint8_t(metric);
+  return value ? RioRfMetric(metric >> 8) : RioRfNoMetric;
+}
+#endif
 
 #if !defined(SIMU)
   #include <FreeRTOS/include/FreeRTOS.h>
@@ -422,6 +448,9 @@ void telemetryInterrupt10ms()
 void telemetryReset()
 {
   telemetryData.clear();
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+  for (auto& link : rioRfLinks) link.last.store(0, std::memory_order_relaxed);
+#endif
 
   for (auto & telemetryItem : telemetryItems) {
     telemetryItem.clear();

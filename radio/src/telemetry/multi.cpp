@@ -282,7 +282,12 @@ static void processMultiRxChannels(const uint8_t * data, uint8_t len)
       break;
   }
 
-  if (ch == maxCh) { trainerResetTimer(); }
+  if (ch == maxCh) {
+    trainerResetTimer();
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+    publishRioTrainerFrame(data[2], maxCh - data[2]);
+#endif
+  }
 }
 #endif
 

@@ -86,8 +86,7 @@ static void curveMove_unsafe(uint8_t index, int8_t shift)
 {
   int8_t* src = curveAddress(index+1);
   int8_t* dst = src + shift;
-  size_t points = curveEnd[MAX_CURVES-1] - curveEnd[index]
-    + getCurvePoints(MAX_CURVES-1); // points in the last curve
+  const size_t points = curveEnd[MAX_CURVES - 1] - src;
 
   memmove(dst, src, points);
   if (shift < 0) {
@@ -102,7 +101,7 @@ static void curveMove_unsafe(uint8_t index, int8_t shift)
 
 bool moveCurve(uint8_t index, int8_t shift)
 {
-  if (curveEnd[MAX_CURVES-1] + shift > g_model.points + sizeof(g_model.points)) {
+  if (shift > g_model.points + sizeof(g_model.points) - curveEnd[MAX_CURVES - 1]) {
     AUDIO_WARNING2();
     return false;
   }
@@ -110,6 +109,64 @@ bool moveCurve(uint8_t index, int8_t shift)
   curveMove_unsafe(index, shift);
   
   storageDirty(EE_MODEL);
+  return true;
+}
+
+bool configureCurve(uint8_t index, uint8_t type, uint8_t count)
+{
+  if (index >= MAX_CURVES || type > CURVE_TYPE_CUSTOM || count < 2 ||
+      count > MAX_POINTS_PER_CURVE) return false;
+
+  auto& curve = g_model.curves[index];
+  const int oldCount = STD_CURVE_POINTS(curve.points);
+  if (oldCount < 2 || oldCount > MAX_POINTS_PER_CURVE) return false;
+  if (type == curve.type && count == oldCount) return true;
+
+  auto* points = curveAddress(index);
+  int8_t values[MAX_POINTS_PER_CURVE];
+  values[0] = points[0];
+  values[count - 1] = points[oldCount - 1];
+  for (int i = 1; i < count - 1; ++i) {
+    const int x = -RESX + (i * 2 * RESX) / (count - 1);
+    values[i] = limit<int>(-100, calcRESXto100(applyCustomCurve(x, index)), 100);
+  }
+  const int required = type == CURVE_TYPE_CUSTOM ? 2 * count - 2 : count;
+  if (!moveCurve(index, required - getCurvePoints(index))) return false;
+  memcpy(points, values, count);
+  if (type == CURVE_TYPE_CUSTOM) resetCustomCurveX(points, count);
+  curve.type = type;
+  curve.points = count - DEFAULT_POINTS;
+  return true;
+}
+
+bool curvePointBounds(uint8_t index, uint8_t point, bool xAxis, int& minimum, int& maximum)
+{
+  if (index >= MAX_CURVES) return false;
+  const auto& curve = g_model.curves[index];
+  const int count = STD_CURVE_POINTS(curve.points);
+  if (count < 2 || count > MAX_POINTS_PER_CURVE || point >= count) return false;
+
+  minimum = -100;
+  maximum = 100;
+  if (!xAxis) return true;
+  if (curve.type != CURVE_TYPE_CUSTOM || point == 0 || point == count - 1) return false;
+  const auto* points = curveAddress(index);
+  if (point > 1) minimum = points[count + point - 2];
+  if (point < count - 2) maximum = points[count + point];
+  return true;
+}
+
+bool setCurvePoint(uint8_t index, uint8_t point, bool xAxis, int value)
+{
+  int minimum, maximum;
+  if (!curvePointBounds(index, point, xAxis, minimum, maximum) ||
+      value < minimum || value > maximum) return false;
+  const int count = STD_CURVE_POINTS(g_model.curves[index].points);
+  auto& current = curveAddress(index)[xAxis ? count + point - 1 : point];
+  if (current != value) {
+    current = value;
+    storageDirty(EE_MODEL);
+  }
   return true;
 }
 
@@ -302,9 +359,9 @@ int intpol(int x, uint8_t idx) // -100, -75, -50, -25, 0 ,25 ,50, 75, 100
       }
     } else {
       uint16_t d = (RESX * 2) / (count - 1);
-      i = (uint16_t)x / d;
+      i = std::min<int>((uint16_t)x / d, count - 2);
       a = i * d;
-      b = a + d;
+      b = i == count - 2 ? 2 * RESX : a + d;
     }
     erg = (int16_t)points[i] * (RESX / 4) +
           ((int32_t)(x - a) * (points[i + 1] - points[i]) * (RESX / 4)) /

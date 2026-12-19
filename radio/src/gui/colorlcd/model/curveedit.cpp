@@ -200,23 +200,22 @@ class CurveDataEdit : public Window
       // Adjustable points for custom curves
       for (; i < c; i++) {
         uint8_t px = i + start - 1;
+        int minimum = -100, maximum = 100;
+        curvePointBounds(index, px + 1, true, minimum, maximum);
         numEditX[px] = new NumberEdit(
             parent,
             {PTNUM_X + (i * (NUM_BTN_WIDTH + PAD_TINY)), y, NUM_BTN_WIDTH,
              EdgeTxStyles::UI_ELEMENT_HEIGHT},
-            (px == 0) ? -100 : points[curvePointsCount + px - 1],
-            (px == curvePointsCount - 3) ? 100
-                                         : points[curvePointsCount + px + 1],
+            minimum, maximum,
             GET_VALUE(points[curvePointsCount + px]),
             [=](int32_t newValue) {
-              points[curvePointsCount + px] = newValue;
+              if (!setCurvePoint(index, px + 1, true, newValue)) return;
               if (px > 0) {
                 numEditX[px - 1]->setMax(newValue);
               }
               if (px < curvePointsCount - 3) {
                 numEditX[px + 1]->setMin(newValue);
               }
-              SET_DIRTY();
               Messaging::send(Messaging::CURVE_EDIT);
             },
             CENTERED);
@@ -252,9 +251,8 @@ class CurveDataEdit : public Window
            EdgeTxStyles::UI_ELEMENT_HEIGHT},
           -100, 100, GET_VALUE(points[i + start]),
           [=](int32_t newValue) {
-            points[i + start] = newValue;
-            SET_DIRTY();
-            Messaging::send(Messaging::CURVE_EDIT);
+            if (setCurvePoint(index, i + start, false, newValue))
+              Messaging::send(Messaging::CURVE_EDIT);
           },
           CENTERED);
     }
@@ -279,8 +277,6 @@ void CurveEditWindow::buildHeader(Window* window)
 void CurveEditWindow::buildBody(Window* window)
 {
   CurveHeader& curve = g_model.curves[index];
-  int8_t* points = curveAddress(index);
-
   window->setFlexLayout(LV_FLEX_FLOW_COLUMN, PAD_ZERO);
 
   FlexGridLayout grid(default_col_dsc, default_row_dsc, PAD_ZERO);
@@ -344,24 +340,9 @@ void CurveEditWindow::buildBody(Window* window)
       iLine, {0, 0, EdgeTxStyles::EDIT_FLD_WIDTH, 0}, STR_CURVE_TYPES, 0, 1,
       GET_DEFAULT(g_model.curves[index].type), [=](int32_t newValue) {
         CurveHeader& curve = g_model.curves[index];
-        if (newValue != curve.type) {
-          for (int i = 1; i < 4 + curve.points; i++) {
-            points[i] = calcRESXto100(applyCustomCurve(
-                calc100toRESX(-100 + i * 200 / (4 + curve.points)), index));
-          }
-          if (moveCurve(index, newValue == CURVE_TYPE_CUSTOM
-                                   ? 3 + curve.points
-                                   : -3 - curve.points)) {
-            if (newValue == CURVE_TYPE_CUSTOM) {
-              resetCustomCurveX(points, 5 + curve.points);
-            }
-            curve.type = newValue;
-          }
-          SET_DIRTY();
+        if (newValue != curve.type && configureCurve(index, newValue, 5 + curve.points)) {
           Messaging::send(Messaging::CURVE_EDIT);
-          if (curveDataEdit) {
-            curveDataEdit->update();
-          }
+          if (curveDataEdit) curveDataEdit->update();
         }
       });
 
@@ -369,27 +350,9 @@ void CurveEditWindow::buildBody(Window* window)
   auto edit = new Choice(
       iLine, {0, 0, EdgeTxStyles::EDIT_FLD_WIDTH_NARROW, 0}, 2, 17,
       GET_DEFAULT(g_model.curves[index].points + 5), [=](int32_t newValue) {
-        newValue -= 5;
-        CurveHeader& curve = g_model.curves[index];
-        int newPoints[MAX_POINTS_PER_CURVE];
-        newPoints[0] = points[0];
-        newPoints[4 + newValue] = points[4 + curve.points];
-        for (int i = 1; i < 4 + newValue; i++)
-          newPoints[i] = calcRESXto100(
-              applyCustomCurve(-RESX + (i * 2 * RESX) / (4 + newValue), index));
-        if (moveCurve(index, (newValue - curve.points) *
-                                 (curve.type == CURVE_TYPE_CUSTOM ? 2 : 1))) {
-          for (int i = 0; i < 5 + newValue; i++) {
-            points[i] = newPoints[i];
-            if (curve.type == CURVE_TYPE_CUSTOM && i != 0 && i != 4 + newValue)
-              points[5 + newValue + i - 1] = -100 + (i * 200) / (4 + newValue);
-          }
-          curve.points = newValue;
-          SET_DIRTY();
+        if (configureCurve(index, g_model.curves[index].type, newValue)) {
           Messaging::send(Messaging::CURVE_EDIT);
-          if (curveDataEdit) {
-            curveDataEdit->update();
-          }
+          if (curveDataEdit) curveDataEdit->update();
         }
       });
   edit->setTextHandler([=](int value) {

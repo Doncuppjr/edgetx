@@ -78,7 +78,8 @@ class TrimEdit : public Window
     auto tr_btn = new TextButton(
         this, rect_t{0, 0, TR_BTN_W, 0}, getSourceString(MIXSRC_FIRST_TRIM + trimId),
         [=]() {
-          tr->mode = (tr->mode == TRIM_MODE_NONE) ? 0 : TRIM_MODE_NONE;
+          const int enabledMode = isFlightTrimModeAvailable(fmId, trimId, 0) ? 0 : 2 * fmId;
+          tr->mode = (tr->mode == TRIM_MODE_NONE) ? enabledMode : TRIM_MODE_NONE;
           tr_mode->setValue(tr->mode);
           showControls();
           SET_DIRTY();
@@ -96,15 +97,11 @@ class TrimEdit : public Window
     tr_mode->setTextHandler(
         [=](uint8_t mode) { return getFMTrimStr(mode, true); });
     tr_mode->setAvailableHandler([=](int mode) {
-      if (fmId > 0)
-        return ((mode & 1) == 0) || ((mode >> 1) != fmId) ||
-               (mode == TRIM_MODE_3POS);
-      return (mode == 0) || (mode == TRIM_MODE_3POS);
+      return mode != TRIM_MODE_NONE && isFlightTrimModeAvailable(fmId, trimId, mode);
     });
 
     tr_value = new NumberEdit(
-        this, rect_t{0, 0, EdgeTxStyles::EDIT_FLD_WIDTH_NARROW, 0}, g_model.extendedTrims ? -512 : -128,
-        g_model.extendedTrims ? 512 : 128, GET_SET_DEFAULT(tr->value));
+        this, rect_t{0, 0, EdgeTxStyles::EDIT_FLD_WIDTH_NARROW, 0}, -flightTrimLimit(), flightTrimLimit(), GET_SET_DEFAULT(tr->value));
 
     showControls();
   }
@@ -123,7 +120,7 @@ class TrimEdit : public Window
     uint8_t mode = g_model.flightModeData[fmId].trim[trimId].mode;
 
     bool checked = (mode != TRIM_MODE_NONE);
-    bool showValue = (fmId == 0 && mode != TRIM_MODE_3POS) || ((mode & 1) || (mode >> 1 == fmId));
+    bool showValue = isFlightTrimValueEditable(fmId, mode);
 
     tr_mode->show(checked);
     tr_value->show(checked && showValue);

@@ -149,6 +149,8 @@ inline const char * SDCARD_ERROR(FRESULT result)
 
 const char * getBasename(const char * path);
 
+bool isFilePatternAvailable(const char* path, const char* file, const char* pattern = nullptr,
+                            bool exclDir = true, char* match = nullptr);
 bool isFileAvailable(const char * filename, bool exclDir = false);
 unsigned int findNextFileIndex(char * filename, uint8_t size, const char * directory);
 

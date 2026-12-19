@@ -305,6 +305,9 @@ int8_t getMovedSource(uint8_t min);
 #endif
 
 trim_t getRawTrimValue(uint8_t phase, uint8_t idx);
+bool isFlightTrimModeAvailable(uint8_t phase, uint8_t trim, int mode);
+bool isFlightTrimValueEditable(uint8_t phase, int mode);
+int flightTrimLimit();
 int getTrimValue(uint8_t phase, uint8_t idx);
 
 bool setTrimValue(uint8_t phase, uint8_t idx, int trim);

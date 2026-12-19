@@ -78,12 +78,19 @@ static inline void capture_pulse(uint16_t capture)
 {
   static uint16_t lastCapt = 0;
   static uint8_t channel = MAX_TRAINER_CHANNELS;
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+  static bool capturingFrame = false;
+#endif
 
   uint16_t val = (uint16_t)(capture - lastCapt) / 2;
   lastCapt = capture;
 
   if (val > 4000 && val < 19000) {
     // blanking period in [4..19] milliseconds
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+    if (capturingFrame) publishRioTrainerFrame(0, channel);
+    capturingFrame = true;
+#endif
     channel = 0;
     return;
   }
@@ -94,6 +101,9 @@ static inline void capture_pulse(uint16_t capture)
 
   if (val < 800 || val > 2200) {
     // invalid pulse width
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+    capturingFrame = false;
+#endif
     channel = MAX_TRAINER_CHANNELS;
     return;
   }

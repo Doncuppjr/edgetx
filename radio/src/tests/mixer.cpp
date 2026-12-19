@@ -121,6 +121,48 @@ TEST_F(MixerTest, throttleInvert)
   EXPECT_EQ(channelOutputs[THR_CHAN], -1024);
 }
 
+TEST_F(TrimsTest, FlightModeTrimInheritanceRejectsCycles)
+{
+  auto& fm0 = flightModeAddress(0)->trim[0];
+  auto& fm1 = flightModeAddress(1)->trim[0];
+  auto& fm2 = flightModeAddress(2)->trim[0];
+  fm0.mode = 0;
+  fm0.value = 9;
+  ASSERT_TRUE(isFlightTrimModeAvailable(1, 0, 1));  // Add to FM0.
+  fm1.mode = 1;
+  fm1.value = 15;
+  ASSERT_TRUE(isFlightTrimModeAvailable(2, 0, 2));  // Inherit FM1.
+  fm2.mode = 2;
+  EXPECT_EQ(getTrimValue(2, 0), 24);
+  EXPECT_FALSE(isFlightTrimModeAvailable(1, 0, 4));  // Would inherit FM2.
+  EXPECT_FALSE(isFlightTrimModeAvailable(1, 0, 3));  // Add to self.
+  EXPECT_TRUE(isFlightTrimModeAvailable(1, 0, 2));   // Own value.
+  EXPECT_TRUE(isFlightTrimModeAvailable(0, 0, TRIM_MODE_NONE));
+  EXPECT_FALSE(isFlightTrimValueEditable(1, TRIM_MODE_3POS));
+}
+
+#if defined(GVARS)
+TEST_F(MixerTest, GlobalVariableInheritance)
+{
+  GVAR_VALUE(0, 0) = 125;
+  GVAR_VALUE(0, 1) = 0;
+  GVAR_VALUE(0, 2) = 0;
+  ASSERT_TRUE(setGVarReference(0, 1, 0));
+  ASSERT_TRUE(setGVarReference(0, 2, 1));
+  EXPECT_EQ(getGVarValue(0, 2), 125);
+  EXPECT_FALSE(setGVarReference(0, 1, 2));
+  EXPECT_FALSE(setGVarReference(0, 0, 2));
+  EXPECT_EQ(gvarReferenceMode(0, 2), 1);
+  ASSERT_TRUE(setGVarReference(0, 2, -1));
+  EXPECT_EQ(gvarReferenceMode(0, 2), -1);
+  GVAR_VALUE(0, 0) = 42;
+  EXPECT_EQ(getGVarValue(0, 1), 42);
+  EXPECT_EQ(getGVarValue(0, 2), 125);
+  GVAR_VALUE(0, 1) = GVAR_MAX + MAX_FLIGHT_MODES;
+  EXPECT_EQ(getGVarValue(0, 1), 42);
+}
+#endif
+
 TEST_F(TrimsTest, throttleTrim)
 {
   g_model.thrTrim = 1;
@@ -610,6 +652,31 @@ TEST(Curves, LinearIntpol)
   EXPECT_EQ(applyCustomCurve(-192, 0), -192);
 }
 
+
+
+TEST(Curves, ResizeAndEditPreserveNeighboringCurve)
+{
+  SYSTEM_RESET();
+  MODEL_RESET();
+  MIXER_RESET();
+  setModelDefaults();
+  loadCurves();
+  ASSERT_TRUE(setCurvePoint(1, 0, false, -100));
+
+  ASSERT_TRUE(configureCurve(0, CURVE_TYPE_STANDARD, 16));
+  ASSERT_TRUE(setCurvePoint(0, 14, false, 100));
+  ASSERT_TRUE(setCurvePoint(0, 15, false, 100));
+  EXPECT_EQ(applyCustomCurve(RESX - 1, 0), RESX);
+  EXPECT_EQ(curveAddress(1)[0], -100);
+
+  ASSERT_TRUE(configureCurve(0, CURVE_TYPE_CUSTOM, 17));
+  EXPECT_FALSE(setCurvePoint(0, 0, true, -90));
+  EXPECT_FALSE(setCurvePoint(0, 1, true, -30));
+  EXPECT_TRUE(setCurvePoint(0, 1, true, -82));
+  EXPECT_EQ(getPoint(0, 1).x, calc100toRESX(-82));
+  ASSERT_TRUE(configureCurve(0, CURVE_TYPE_CUSTOM, 7));
+  EXPECT_EQ(curveAddress(1)[0], -100);
+}
 
 
 TEST_F(MixerTest, InfiniteRecursiveChannels)

@@ -65,5 +65,6 @@ class ModelNotesPage : public PageGroupItem
   TextViewer* textViewer = nullptr;
 };
 
+std::string getModelNotesFile();
 void readModelNotes(bool fromMenu = false);
 void readChecklist();

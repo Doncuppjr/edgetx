@@ -35,6 +35,11 @@
 #define GVAR_VALUE(gv, fm)           g_model.flightModeData[fm].gvars[gv]
 
 #if defined(GVARS)
+    int16_t gvarMinimum(unsigned gv);
+    int16_t gvarMaximum(unsigned gv);
+    int gvarReferenceMode(unsigned gv, unsigned fm);
+    bool isGVarReferenceAvailable(unsigned gv, unsigned fm, unsigned parent);
+    bool setGVarReference(unsigned gv, unsigned fm, int parent);
     uint8_t getGVarFlightMode(uint8_t fm, uint8_t gv);
     int16_t getGVarFieldValue(int16_t x, int16_t min, int16_t max, int8_t fm);
     int32_t getGVarFieldValuePrec1(int16_t x, int16_t min, int16_t max, int8_t fm);

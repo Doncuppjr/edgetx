@@ -567,6 +567,35 @@ trim_t getRawTrimValue(uint8_t phase, uint8_t idx)
   return p->trim[idx];
 }
 
+bool isFlightTrimModeAvailable(uint8_t phase, uint8_t trim, int mode)
+{
+  if (phase >= MAX_FLIGHT_MODES || trim >= keysGetMaxTrims()) return false;
+  if (mode == TRIM_MODE_NONE || mode == TRIM_MODE_3POS) return true;
+  if (mode < 0 || mode >= TRIM_MODE_3POS || (!phase && mode != 0)) return false;
+  unsigned parent = mode >> 1;
+  if (parent == phase) return !(mode & 1);
+  for (unsigned depth = 0; depth < MAX_FLIGHT_MODES; ++depth) {
+    if (parent == phase || parent >= MAX_FLIGHT_MODES) return false;
+    if (parent == 0) return true;
+    const auto inherited = getRawTrimValue(parent, trim).mode;
+    if (inherited == TRIM_MODE_NONE || inherited == TRIM_MODE_3POS ||
+        (inherited >> 1) == parent) return true;
+    parent = inherited >> 1;
+  }
+  return false;
+}
+
+bool isFlightTrimValueEditable(uint8_t phase, int mode)
+{
+  return mode >= 0 && mode < TRIM_MODE_3POS &&
+      (phase == 0 || (mode & 1) || (mode >> 1) == phase);
+}
+
+int flightTrimLimit()
+{
+  return g_model.extendedTrims ? 512 : 128;
+}
+
 int getTrimValue(uint8_t phase, uint8_t idx)
 {
   int result = 0;
