@@ -25,6 +25,9 @@
 
 #include "trainer.h"
 #include "sensor_names.h"
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+#include "bluetooth_driver.h"
+#endif
 
 // clang-format off
 #define CS(id,subId,name,unit,precision) {id,subId,unit,precision,name}
@@ -160,11 +163,15 @@ void processCrossfireTelemetryFrame(uint8_t module, uint8_t* rxBuffer,
         getCrossfireTelemetryValue(3, rxBuffer, 2, true));
       break;
 
-    case GPS_ID:
-      processCrossfireTelemetryValue(GPS_LATITUDE_INDEX,
-        getCrossfireTelemetryValue(3, rxBuffer, 4, true)/10);
-      processCrossfireTelemetryValue(GPS_LONGITUDE_INDEX,
-        getCrossfireTelemetryValue(7, rxBuffer, 4, true)/10);
+    case GPS_ID: {
+      if (rxBufferCount < 19) break;
+      const auto lat = getCrossfireTelemetryValue(3, rxBuffer, 4, true)/10;
+      const auto lon = getCrossfireTelemetryValue(7, rxBuffer, 4, true)/10;
+#if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
+      bluetoothObserveRioCrossfireGps(lat, lon, rxBuffer[17]);
+#endif
+      processCrossfireTelemetryValue(GPS_LATITUDE_INDEX, lat);
+      processCrossfireTelemetryValue(GPS_LONGITUDE_INDEX, lon);
       processCrossfireTelemetryValue(GPS_GROUND_SPEED_INDEX,
         getCrossfireTelemetryValue(11, rxBuffer, 2, false));
       processCrossfireTelemetryValue(GPS_HEADING_INDEX,
@@ -174,6 +181,7 @@ void processCrossfireTelemetryFrame(uint8_t module, uint8_t* rxBuffer,
       processCrossfireTelemetryValue(GPS_SATELLITES_INDEX,
         getCrossfireTelemetryValue(17, rxBuffer, 1, false));
       break;
+    }
 
     case GPS_TIME_ID:
     {

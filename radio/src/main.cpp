@@ -739,6 +739,7 @@ void perMain()
 #endif
 #if defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
   bluetoothHeadphonesWakeup();
+  bluetoothPrepareRioFlight();
   bluetoothPrepareRioModel();
   bluetoothPrepareRioBrowse();
 #endif

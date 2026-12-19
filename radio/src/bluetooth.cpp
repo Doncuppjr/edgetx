@@ -1047,6 +1047,91 @@ void bluetoothPrepareRioGps()
 
 #endif
 
+// Aircraft coordinates come from model telemetry, independently of the radio GNSS.
+static RioFrame rioFlightFrame;
+static std::atomic<bool> rioFlightReady{false};
+
+static struct {
+  uint32_t model;
+  tmr10ms_t received;
+  int32_t latitude, longitude;
+  bool valid;
+} rioCrossfirePosition;
+static std::atomic_flag rioCrossfireAccess = ATOMIC_FLAG_INIT;
+
+static uint32_t rioFlightModel()
+{
+  uint32_t model = 2166136261u;
+#if defined(STORAGE_MODELSLIST)
+  const char* filename = g_eeGeneral.currModelFilename;
+#else
+  char filename[MODELIDX_STRLEN + sizeof(YAML_EXT)];
+  getModelNumberStr(g_eeGeneral.currModel, filename);
+  strcat(filename, YAML_EXT);
+#endif
+  for (const char* ch = filename; *ch; ++ch)
+    model = (model ^ uint8_t(*ch)) * 16777619u;
+  return model;
+}
+
+void bluetoothObserveRioCrossfireGps(int32_t lat, int32_t lon, uint8_t satellites)
+{
+  if (rioCrossfireAccess.test_and_set(std::memory_order_acquire)) return;
+  rioCrossfirePosition = {rioFlightModel(), get_tmr10ms(), lat, lon,
+      satellites >= 3 && (lat || lon) && lat >= -90000000 && lat <= 90000000 &&
+      lon >= -180000000 && lon <= 180000000};
+  rioCrossfireAccess.clear(std::memory_order_release);
+}
+
+void bluetoothPrepareRioFlight()
+{
+  if (!rioMonitorLinkActive.load(std::memory_order_relaxed) ||
+      rioFlightReady.load(std::memory_order_acquire)) return;
+  const auto now = get_tmr10ms();
+  static tmr10ms_t last;
+  if (tmr10ms_t(now - last) < 25) return;
+  last = now;
+
+  // Version, type, validity, sensor slot, model ID, lat, lon, age in ms.
+  uint8_t packet[20] = {1, 27};
+  const auto model = rioFlightModel();
+  rioPut(packet, 4, model, 4);
+  if (TELEMETRY_STREAMING()) {
+    for (unsigned i = 0; i < MAX_TELEMETRY_SENSORS; ++i) {
+      if (g_model.telemetrySensors[i].unit != UNIT_GPS ||
+          !g_model.telemetrySensors[i].isAvailable()) continue;
+      auto& item = telemetryItems[i];
+      const int age = item.getDelaySinceLastValue();
+      const auto lat = item.gps.latitude;
+      const auto lon = item.gps.longitude;
+      if (!item.hasReceiveTime() || age < 0 || age > 8 ||
+          (!lat && !lon) || lat < -90000000 || lat > 90000000 ||
+          lon < -180000000 || lon > 180000000) continue;
+      packet[2] = 1;
+      packet[3] = i + 1;
+      rioPut(packet, 8, lat, 4);
+      rioPut(packet, 12, lon, 4);
+      rioPut(packet, 16, age * 160u, 2);
+      break;
+    }
+  }
+  if (!packet[2] && !rioCrossfireAccess.test_and_set(std::memory_order_acquire)) {
+    const auto gps = rioCrossfirePosition;
+    rioCrossfireAccess.clear(std::memory_order_release);
+    const auto age = tmr10ms_t(now - gps.received);
+    if (gps.valid && gps.model == model && age <= 128) {
+      packet[2] = 1;
+      packet[3] = 255; // Direct CRSF fix, independent of the model's sensor list.
+      rioPut(packet, 8, gps.latitude, 4);
+      rioPut(packet, 12, gps.longitude, 4);
+      rioPut(packet, 16, age * 10u, 2);
+    }
+  }
+  rioEncodeLine(packet, "AT+RIO=", rioFlightFrame.line);
+  rioFlightFrame.preparedAt = now;
+  rioFlightReady.store(true, std::memory_order_release);
+}
+
 static RioFrame rioLiveFrame;
 static std::atomic<bool> rioLiveReady{false};
 
@@ -1218,6 +1303,12 @@ void Bluetooth::sendRioAfterMixer()
       }
     }
     rioMonitorAccess.clear(std::memory_order_release);
+  }
+
+  if (rioFlightReady.load(std::memory_order_acquire) &&
+      (!monitorActive || tmr10ms_t(now - rioFlightFrame.preparedAt) > 25 ||
+       bluetoothTryWriteRio(rioFlightFrame.line, sizeof(rioFlightFrame.line)))) {
+    rioFlightReady.store(false, std::memory_order_release);
   }
 
   const auto pending = rioModelPending.load(std::memory_order_acquire);

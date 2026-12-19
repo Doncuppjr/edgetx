@@ -75,6 +75,8 @@ void bluetoothPrepareRioGps();
 #if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
 bool bluetoothRioMonitorWanted();
 void bluetoothRioMonitorInit();
+void bluetoothPrepareRioFlight();
+void bluetoothObserveRioCrossfireGps(int32_t lat, int32_t lon, uint8_t satellites);
 void bluetoothPrepareRioModel();
 void bluetoothPrepareRioBrowse();
 bool bluetoothTakeRioBrowseRequest(uint32_t& request);
