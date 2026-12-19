@@ -6,6 +6,9 @@
 #if defined(UART4_POSE_AUDIO_BENCH) && defined(BLUETOOTH) && !defined(SIMU)
 #include "edgetx.h"
 #include "hal/usb_driver.h"
+#include "hal/adc_driver.h"
+#include "translations/tts/tts.h"
+#include "lua/lua_api.h"
 #include "bluetooth_driver.h"
 #include "storage/modelslist.h"
 #include "strhelpers.h"
@@ -20,11 +23,12 @@
 #include "rio_model_files.h"
 #if defined(GUI) && defined(COLORLCD)
 #include "gui/colorlcd/menus.h"
+#include "view_main.h"
 #endif
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves, LogicalSwitches, SpecialFunctions };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -40,6 +44,37 @@ constexpr uint8_t SensorFieldEdit = 0x20;
 // use byte-sized indices and the high bits for sensor details and choices.
 constexpr uint16_t CurveBrowseRoute = 0x2000;
 constexpr uint16_t LogicalBrowseRoute = 0x1000;
+constexpr uint16_t SpecialBrowseRoute = CurveBrowseRoute | LogicalBrowseRoute;
+constexpr uint16_t SpecialChoiceQuery = 0x4000;
+constexpr uint16_t SpecialFileQuery = 0xc000;
+constexpr uint16_t SpecialChoiceIndex = 0x01ff;
+constexpr uint8_t SpecialEdit = 0xf0;
+constexpr uint32_t SpecialRevisionMask = 0x3ffffu;
+static_assert(MAX_SPECIAL_FUNCTIONS <= 64);
+
+enum SpecialField : uint8_t {
+  SpecialTrigger = 1, SpecialAction, SpecialValue, SpecialIndex, SpecialMode,
+  SpecialRepeat, SpecialEnabled
+};
+enum SpecialKind : uint8_t {
+  SpecialSource = 1, SpecialSwitch, SpecialNumber, SpecialSeconds, SpecialSelect = 7, SpecialFile
+};
+enum SpecialChoices : uint8_t {
+  SpecialActions, SpecialSwitches, SpecialInvertedSwitches, SpecialSources,
+  SpecialParameters, SpecialIndices, SpecialModes, SpecialRepeats
+};
+
+int specialFocus = -1;
+uint32_t specialFocusRevision = 0;
+struct SpecialFilePage {
+  char names[RowsPerRead][LEN_FUNCTION_NAME + 1] = {};
+  uint16_t generation = 0;
+  uint16_t next = 0;
+  unsigned count = 0;
+  bool more = false;
+};
+SpecialFilePage specialFiles;
+
 constexpr uint16_t LogicalChoiceQuery = 0x4000;
 constexpr uint16_t LogicalChoiceIndex = 0x03ff;
 constexpr uint8_t LogicalEdit = 0xa0;
@@ -53,9 +88,9 @@ enum LogicalField : uint8_t {
 enum LogicalKind : uint8_t { LogicalSource = 1, LogicalSwitch, LogicalNumber, LogicalTime, LogicalEdgeEnd, LogicalToggle };
 enum LogicalChoices : uint8_t { LogicalFunctions, LogicalSources, LogicalSwitchesPositive, LogicalSwitchesNegative };
 
-bool logicalLive = false;
-uint32_t logicalLiveModel = 0;
-tmr10ms_t logicalLiveSent = 0;
+uint8_t ruleLivePage = 0;
+uint32_t ruleLiveModel = 0;
+tmr10ms_t ruleLiveSent = 0;
 constexpr uint8_t CurveEditMarker = 0xc0;
 constexpr uint8_t CurveEditMask = 0x1f;
 constexpr uint8_t CurvePointX = 0x20;
@@ -148,6 +183,8 @@ struct Browse {
   uint16_t mixQuery = 0;
   uint16_t sensorQuery = 0;
   uint16_t logicalQuery = 0;
+  uint16_t specialQuery = 0;
+  uint16_t specialQuery = 0;
   uint16_t first = 0;
 };
 
@@ -1133,8 +1170,300 @@ uint8_t applyLogicalEdit(const uint8_t (&request)[7])
   return Applied;
 }
 
+struct SpecialDescriptor {
+  SpecialKind kind;
+  const char* label;
+  int value;
+  int minimum;
+  int maximum;
+  unsigned decimals;
+};
+
+uint32_t specialRevision(const CustomFunctionData& line, unsigned slot)
+{
+  return rowRevision(line, slot) & SpecialRevisionMask;
+}
+
+bool specialFileFunction(unsigned action)
+{
+  return action == FUNC_PLAY_TRACK || action == FUNC_BACKGND_MUSIC ||
+         action == FUNC_PLAY_SCRIPT || action == FUNC_RGB_LED;
+}
+
+bool specialScriptFunction(unsigned action)
+{
+  return action == FUNC_PLAY_SCRIPT || action == FUNC_RGB_LED;
+}
+
+bool specialTriggerAvailable(int value)
+{
+  return value >= SWSRC_FIRST && value <= SWSRC_LAST &&
+         isSwitchAvailable(value, ModelCustomFunctionsContext);
+}
+
+bool specialFieldDescriptor(const CustomFunctionData& line, SpecialField field, SpecialDescriptor& out)
+{
+  const auto action = line.func;
+  const auto number = [&](const char* label, int value, int min, int max, unsigned decimals = 0) {
+    out = {decimals ? SpecialSeconds : SpecialNumber, label, value, min, max, decimals};
+    return true;
+  };
+  const auto select = [&](const char* label, int value, int min, int max) {
+    out = {SpecialSelect, label, value, min, max, 0};
+    return true;
+  };
+  const auto source = [&](int max) {
+    out = {SpecialSource, "Source", line.all.val, -max, max, 0};
+    return true;
+  };
+  if (field == SpecialTrigger) {
+    out = {SpecialSwitch, "Trigger", line.swtch, SWSRC_FIRST, SWSRC_LAST, 0};
+    return true;
+  }
+  if (!line.swtch) return false;
+  if (field == SpecialAction) return select("Action", action, 0, FUNC_MAX - 1);
+  if (action >= FUNC_MAX || !isAssignableFunctionAvailable(action, true)) return false;
+
+  if (field == SpecialEnabled) return select("Enabled", line.active, 0, 1);
+  if (field == SpecialRepeat) {
+    return HAS_REPEAT_PARAM(action) &&
+           select("Repeat", line.repeat, specialScriptFunction(action) ? 0 : -1,
+                  specialScriptFunction(action) ? 1 : 60 / CFN_PLAY_REPEAT_MUL);
+  }
+  if (field == SpecialMode)
+    return action == FUNC_ADJUST_GVAR &&
+           select("Mode", line.all.mode, FUNC_ADJUST_GVAR_CONSTANT, FUNC_ADJUST_GVAR_INCDEC);
+  if (field == SpecialIndex) {
+    switch (action) {
+      case FUNC_OVERRIDE_CHANNEL: return number("Channel", line.all.param + 1, 1, MAX_OUTPUT_CHANNELS);
+      case FUNC_SET_TIMER: return timersSetupCount() > 0 && select("Timer", line.all.param, 0, TIMERS - 1);
+      case FUNC_ADJUST_GVAR: return select("Global variable", line.all.param, 0, MAX_GVARS - 1);
+#if defined(FUNCTION_SWITCHES)
+      case FUNC_PUSH_CUST_SWITCH:
+        return select("Switch", switchGetSwitchFromCustomIdx(line.all.param), 0, switchGetMaxSwitches() - 1);
+#endif
+      default: return false;
+    }
+  }
+  if (field != SpecialValue) return false;
+  if (specialFileFunction(action)) {
+    out = {SpecialFile, "File", 0, 0, 0, 0};
+    return true;
+  }
+  const auto value = line.all.val;
+  switch (action) {
+    case FUNC_OVERRIDE_CHANNEL: {
+      const int max = g_model.extendedLimits ? LIMIT_EXT_PERCENT : LIMIT_STD_PERCENT;
+      return number("Value (%)", value, -max, max);
+    }
+    case FUNC_TRAINER: return select("Controls", line.all.param, 0, adcGetMaxInputs(ADC_INPUT_MAIN) + 1);
+    case FUNC_RESET:
+      return select("Reset", value, 0, std::max<int>(FUNC_RESET_PARAM_FIRST_TELEM - 1,
+                                                    FUNC_RESET_PARAM_FIRST_TELEM + lastUsedTelemetryIndex()));
+    case FUNC_VOLUME:
+    case FUNC_BACKLIGHT: return source(MIXSRC_LAST_CH);
+    case FUNC_PLAY_VALUE: return source(INPUTSRC_LAST);
+    case FUNC_PLAY_SOUND: return select("Sound", value, 0, AU_SPECIAL_SOUND_LAST - AU_SPECIAL_SOUND_FIRST - 1);
+    case FUNC_SET_TIMER: return timersSetupCount() > 0 && number("Time (s)", value, 0, 9 * 60 * 60 - 1);
+    case FUNC_SET_FAILSAFE: return select("Module", value, 0, NUM_MODULES - 1);
+    case FUNC_HAPTIC: return number("Pattern", value, 0, 3);
+    case FUNC_LOGS:
+      return number("Interval (s)", value, SD_LOGS_PERIOD_MIN, SD_LOGS_PERIOD_MAX, 1);
+#if defined(COLORLCD)
+    case FUNC_SET_SCREEN:
+      return number("Screen", value, 1, ViewMain::instance()->getMainViewsCount());
+#endif
+#if defined(FUNCTION_SWITCHES)
+    case FUNC_PUSH_CUST_SWITCH:
+      return number("Interval (s)", value, 0, 250, 1);
+#endif
+    case FUNC_ADJUST_GVAR: {
+      const auto mode = line.all.mode;
+      if (mode == FUNC_ADJUST_GVAR_SOURCE || mode == FUNC_ADJUST_GVAR_SOURCERAW) return source(MIXSRC_LAST_CH);
+      if (mode == FUNC_ADJUST_GVAR_GVAR) return select("Source variable", value, 0, MAX_GVARS - 1);
+      int16_t min = 0, max = 0;
+      if (line.all.param >= MAX_GVARS) return false;
+      getMixSrcRange(line.all.param + MIXSRC_FIRST_GVAR, min, max, nullptr);
+      if (mode == FUNC_ADJUST_GVAR_INCDEC) getGVarIncDecRange(min, max);
+      return number(mode == FUNC_ADJUST_GVAR_INCDEC ? "Increment" : "Constant", value, min, max);
+    }
+    default: return false;
+  }
+}
+
+bool specialOptionAvailable(const CustomFunctionData& line, SpecialField field, int value)
+{
+  SpecialDescriptor d{};
+  if (!specialFieldDescriptor(line, field, d) || value < d.minimum || value > d.maximum) return false;
+  if (field == SpecialTrigger) return specialTriggerAvailable(value);
+  if (field == SpecialAction) return isAssignableFunctionAvailable(value, true);
+  if (d.kind == SpecialSource) return isSourceAvailable(value);
+  if (field == SpecialIndex && line.func == FUNC_SET_TIMER) return isTimerSourceAvailable(value);
+#if defined(FUNCTION_SWITCHES)
+  if (field == SpecialIndex && line.func == FUNC_PUSH_CUST_SWITCH) return switchIsCustomSwitch(value);
+#endif
+  if (field == SpecialValue && line.func == FUNC_RESET) return isSourceAvailableInResetSpecialFunction(value);
+  if (field == SpecialValue && line.func == FUNC_ADJUST_GVAR && line.all.mode == FUNC_ADJUST_GVAR_GVAR)
+    return value != line.all.param;
+  return true;
+}
+
+void initSpecialAction(CustomFunctionData& line, unsigned action)
+{
+  line.func = action;
+  CFN_RESET(&line);
+  line.repeat = 0;
+  if (action == FUNC_LOGS) line.all.val = SD_LOGS_PERIOD_DEFAULT;
+  else if (action == FUNC_SET_SCREEN) line.all.val = 1;
+  else if (action == FUNC_SET_TIMER) {
+    for (unsigned i = 0; i < TIMERS; ++i)
+      if (isTimerSourceAvailable(i)) { line.all.param = i; break; }
+  }
+}
+
+void specialFileFolder(unsigned action, char (&path)[sizeof(SCRIPTS_FUNCS_PATH) + sizeof(SCRIPTS_RGB_PATH)])
+{
+  if (action == FUNC_PLAY_SCRIPT) strcpy(path, SCRIPTS_FUNCS_PATH);
+  else if (action == FUNC_RGB_LED) strcpy(path, SCRIPTS_RGB_PATH);
+  else {
+    strcpy(path, SOUNDS_PATH);
+    memcpy(path + SOUNDS_PATH_LNG_OFS, currentLanguagePack->id, 2);
+  }
+}
+
+bool specialFileName(FILINFO& fno, const char* expected, char (&name)[LEN_FUNCTION_NAME + 1])
+{
+  if ((fno.fattrib & (AM_HID | AM_SYS | AM_DIR)) || fno.fname[0] == '.') return false;
+  uint8_t len, extLen;
+  const auto ext = getFileExtension(fno.fname, 0, 0, &len, &extLen);
+  if (!ext || !isExtensionMatching(ext, expected) || len <= extLen || len - extLen > LEN_FUNCTION_NAME)
+    return false;
+  const auto size = len - extLen;
+  memcpy(name, fno.fname, size);
+  name[size] = 0;
+  return true;
+}
+
+void loadSpecialFiles(unsigned action, unsigned start)
+{
+  specialFiles.count = 0;
+  specialFiles.more = false;
+  specialFiles.next = start;
+  specialFiles.generation = (specialFiles.generation + 1) & 0x7ff;
+  if (!sdMounted() || usbPluggedInStorageMode()) return;
+  char folder[sizeof(SCRIPTS_FUNCS_PATH) + sizeof(SCRIPTS_RGB_PATH)];
+  specialFileFolder(action, folder);
+  const auto ext = specialScriptFunction(action) ? SCRIPTS_EXT : SOUNDS_EXT;
+  DIR dir;
+  if (f_opendir(&dir, folder) != FR_OK) return;
+  if (start == 0) {
+    specialFiles.names[specialFiles.count++][0] = 0;  // Clear the file selection.
+    specialFiles.next = 1;
+  }
+  FILINFO info;
+  unsigned index = 1;
+  while (f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
+    char name[LEN_FUNCTION_NAME + 1];
+    if (!specialFileName(info, ext, name)) continue;
+    if (index++ < start) continue;
+    if (specialFiles.count == RowsPerRead) {
+      specialFiles.more = specialFiles.next < 0x0fff;
+      break;
+    }
+    strcpy(specialFiles.names[specialFiles.count++], name);
+    ++specialFiles.next;
+  }
+  f_closedir(&dir);
+}
+
+uint8_t applySpecialEdit(const uint8_t (&request)[7])
+{
+  const unsigned slot = (request[1] & 0xf) | ((request[2] & 3u) << 4);
+  const auto field = SpecialField((request[2] >> 2) & 0xf);
+  const uint32_t revision = uint32_t(request[5]) | (uint32_t(request[6]) << 8) |
+                            (uint32_t(request[2] >> 6) << 16);
+  const int value = int16_t(uint16_t(request[3]) | uint16_t(request[4]) << 8);
+  if (slot >= MAX_SPECIAL_FUNCTIONS || !modelSFEnabled()) return Invalid;
+  auto& line = g_model.customFn[slot];
+  char chosen[LEN_FUNCTION_NAME + 1] = {};
+  if (field == SpecialValue && specialFileFunction(line.func)) {
+    const unsigned token = uint16_t(value);
+    const unsigned entry = token & 0xf;
+    if (specialFocus != int(slot) || specialFocusRevision != revision ||
+        (token >> 4) != specialFiles.generation || entry >= specialFiles.count) return Stale;
+    strcpy(chosen, specialFiles.names[entry]);
+    if (chosen[0]) {
+      char folder[sizeof(SCRIPTS_FUNCS_PATH) + sizeof(SCRIPTS_RGB_PATH)];
+      specialFileFolder(line.func, folder);
+      const auto ext = specialScriptFunction(line.func) ? SCRIPTS_EXT : SOUNDS_EXT;
+      if (!isFilePatternAvailable(folder, chosen, ext)) return Stale;
+    }
+  }
+  bool reload = false;
+  {
+    MixerExclusion lock;
+    if (modelMayBeLive()) return Live;
+    if (revision != specialRevision(line, slot)) return Stale;
+    auto updated = line;
+    if (field == SpecialValue && specialFileFunction(line.func)) {
+      if (!line.swtch || !isAssignableFunctionAvailable(line.func, true)) return Invalid;
+      strncpy(updated.play.name, chosen, sizeof(updated.play.name));
+    } else {
+      if (!specialOptionAvailable(line, field, value)) return Invalid;
+      switch (field) {
+        case SpecialTrigger:
+          if (!line.swtch && value) {
+            unsigned action = 0;
+            while (action < FUNC_MAX && !isAssignableFunctionAvailable(action, true)) ++action;
+            if (action == FUNC_MAX) return Invalid;
+            initSpecialAction(updated, action);
+          }
+          updated.swtch = value;
+          if (!value) updated.active = 0;
+          break;
+        case SpecialAction: if (updated.func != value) initSpecialAction(updated, value); break;
+        case SpecialEnabled: updated.active = value; break;
+        case SpecialRepeat: updated.repeat = value; break;
+        case SpecialMode:
+          if (updated.all.mode != value) {
+            updated.all.mode = value;
+            updated.all.val = 0;
+            if (value == FUNC_ADJUST_GVAR_GVAR && updated.all.param == 0) updated.all.val = 1;
+          }
+          validateSFGV(&updated);
+          break;
+        case SpecialIndex:
+          if (line.func == FUNC_OVERRIDE_CHANNEL) updated.all.param = value - 1;
+#if defined(FUNCTION_SWITCHES)
+          else if (line.func == FUNC_PUSH_CUST_SWITCH) updated.all.param = switchGetCustomSwitchIdx(value);
+#endif
+          else updated.all.param = value;
+          if (line.func == FUNC_ADJUST_GVAR) {
+            if (updated.all.mode == FUNC_ADJUST_GVAR_GVAR && updated.all.param == updated.all.val)
+              updated.all.val = updated.all.param == 0 ? 1 : 0;
+            validateSFGV(&updated);
+          }
+          break;
+        case SpecialValue:
+          if (line.func == FUNC_TRAINER) updated.all.param = value;
+          else updated.all.val = value;
+          break;
+        default: return Invalid;
+      }
+    }
+    if (!memcmp(&updated, &line, sizeof(line))) return Applied;
+    reload = specialScriptFunction(line.func) || specialScriptFunction(updated.func);
+    line = updated;
+    storageDirty(EE_MODEL);
+  }
+  if (reload) LUA_LOAD_MODEL_SCRIPTS();
+  return Applied;
+}
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
+  if (request[0] == 0xff && (request[1] & 0xf0) == SpecialEdit)
+    return applySpecialEdit(request);
   if (request[0] == 0xff && (request[1] & 0xe0) == LogicalEdit)
     return applyLogicalEdit(request);
   if (request[0] == 0xff && (request[1] & ~CurveEditMask) == CurveEditMarker)
@@ -1251,6 +1580,7 @@ unsigned pageSize(uint8_t page)
     case Telemetry: return MAX_TELEMETRY_SENSORS;
     case Curves: return modelCurvesEnabled() ? MAX_CURVES : 0;
     case LogicalSwitches: return modelLSEnabled() ? MAX_LOGICAL_SWITCHES : 0;
+    case SpecialFunctions: return modelSFEnabled() ? MAX_SPECIAL_FUNCTIONS : 0;
     default: return 0;
   }
 }
@@ -1614,21 +1944,180 @@ void fillLogicalChoice(Row& row, LogicalChoices kind, unsigned index)
   else row.add(getSwitchPositionName(value));
 }
 
-void prepareLogicalLive(tmr10ms_t now)
+void prepareRuleLive(tmr10ms_t now)
 {
-  if (!logicalLive || !modelLSEnabled() || activeModelId() != logicalLiveModel ||
-      tmr10ms_t(now - logicalLiveSent) < 20) return;
-  uint8_t packet[20] = {1, 17};
-  for (unsigned i = 0; i < 4; ++i) packet[2 + i] = logicalLiveModel >> (8 * i);
-  for (unsigned i = 0; i < MAX_LOGICAL_SWITCHES; ++i)
-    if (getSwitch(SWSRC_FIRST_LOGICAL_SWITCH + i)) packet[6 + i / 8] |= 1u << (i % 8);
-  if (bluetoothQueueRioLive(packet)) logicalLiveSent = now;
+  if (!ruleLivePage || activeModelId() != ruleLiveModel || tmr10ms_t(now - ruleLiveSent) < 20) return;
+  const bool special = ruleLivePage == SpecialFunctions;
+  if (special ? !modelSFEnabled() : !modelLSEnabled()) return;
+  uint8_t packet[20] = {1, uint8_t(special ? 18 : 17)};
+  for (unsigned i = 0; i < 4; ++i) packet[2 + i] = ruleLiveModel >> (8 * i);
+  if (!mixerTaskTryLock()) return;
+  for (unsigned i = 0; i < (special ? MAX_SPECIAL_FUNCTIONS : MAX_LOGICAL_SWITCHES); ++i) {
+    const bool active = special ? modelFunctionsContext.isFunctionSwitchActive(i)
+                                : getSwitch(SWSRC_FIRST_LOGICAL_SWITCH + i);
+    if (active) packet[6 + i / 8] |= 1u << (i % 8);
+  }
+  mixerTaskUnlock();
+  if (bluetoothQueueRioLive(packet)) ruleLiveSent = now;
+}
+
+const char* specialOptionLabel(const CustomFunctionData& line, SpecialField field, int value, char (&text)[32])
+{
+  if (field == SpecialTrigger) return value ? getSwitchPositionName(value) : "---";
+  if (field == SpecialAction) return value >= 0 && value < FUNC_MAX ? funcGetLabel(value) : "---";
+  if (field == SpecialEnabled) return STR_OFFON[value != 0];
+  if (field == SpecialRepeat) {
+    if (specialScriptFunction(line.func)) return value == 0 ? "On" : "1x";
+    if (value < 0) return "!1x";
+    if (!value) return "1x";
+    snprintf(text, sizeof(text), "%d s", value * CFN_PLAY_REPEAT_MUL);
+    return text;
+  }
+  if (field == SpecialMode) {
+    switch (value) {
+      case FUNC_ADJUST_GVAR_CONSTANT: return STR_CONSTANT;
+      case FUNC_ADJUST_GVAR_SOURCE: return STR_MIXSOURCE;
+      case FUNC_ADJUST_GVAR_SOURCERAW: return STR_MIXSOURCERAW;
+      case FUNC_ADJUST_GVAR_GVAR: return STR_GLOBALVAR;
+      case FUNC_ADJUST_GVAR_INCDEC: return STR_INCDEC;
+      default: return "---";
+    }
+  }
+  if (field == SpecialIndex) {
+    if (line.func == FUNC_SET_TIMER) {
+      snprintf(text, sizeof(text), "%s %d", STR_TIMER, value + 1);
+      return text;
+    }
+    if (line.func == FUNC_ADJUST_GVAR) return getSourceString(value + MIXSRC_FIRST_GVAR);
+#if defined(FUNCTION_SWITCHES)
+    if (line.func == FUNC_PUSH_CUST_SWITCH) return switchGetDefaultName(value);
+#endif
+  }
+  switch (line.func) {
+    case FUNC_TRAINER:
+      if (!value) return STR_STICKS;
+      if (value == adcGetMaxInputs(ADC_INPUT_MAIN) + 1) return STR_CHANS;
+      return value > 0 && value <= adcGetMaxInputs(ADC_INPUT_MAIN) ? getMainControlLabel(value - 1) : "---";
+    case FUNC_RESET:
+      if (value < 0) return "---";
+      if (value < FUNC_RESET_PARAM_FIRST_TELEM) return STR_VFSWRESET[value];
+      if (value < FUNC_RESET_PARAM_FIRST_TELEM + MAX_TELEMETRY_SENSORS) {
+        snprintf(text, sizeof(text), "%.*s", TELEM_LABEL_LEN,
+                 g_model.telemetrySensors[value - FUNC_RESET_PARAM_FIRST_TELEM].label);
+        return text;
+      }
+      return "---";
+    case FUNC_SET_FAILSAFE: return value == 0 ? "Internal" : "External";
+    case FUNC_PLAY_SOUND:
+      return value >= 0 && value < AU_SPECIAL_SOUND_LAST - AU_SPECIAL_SOUND_FIRST ? STR_FUNCSOUNDS[value] : "---";
+    case FUNC_ADJUST_GVAR:
+      if (line.all.mode == FUNC_ADJUST_GVAR_GVAR) return getSourceString(value + MIXSRC_FIRST_GVAR);
+      break;
+  }
+  return "";
+}
+
+void fillSpecialSpec(Row& row, unsigned index)
+{
+  const auto& line = g_model.customFn[index];
+  row.number(index);
+  row.number(specialRevision(line, index));
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.number(line.swtch ? unsigned(line.func) + 1 : 0);
+  row.add(line.swtch && line.func < FUNC_MAX ? funcGetLabel(line.func) : "");
+  for (unsigned f = SpecialTrigger; f <= SpecialEnabled; ++f) {
+    if (f == SpecialAction) continue;  // The action is in the header.
+    const auto field = SpecialField(f);
+    SpecialDescriptor descriptor{};
+    if (!specialFieldDescriptor(line, field, descriptor)) continue;
+    row.number(f);
+    row.number(descriptor.kind);
+    row.signedNumber(descriptor.value);
+    row.signedNumber(descriptor.minimum);
+    row.signedNumber(descriptor.maximum);
+    row.number(descriptor.decimals);
+    if (descriptor.kind == SpecialFile) row.add(line.play.name, LEN_FUNCTION_NAME);
+    else if (descriptor.kind == SpecialSource) row.add(getSourceString(descriptor.value));
+    else if (descriptor.kind == SpecialNumber || descriptor.kind == SpecialSeconds) row.add("");
+    else {
+      char text[32];
+      row.add(specialOptionLabel(line, field, descriptor.value, text));
+    }
+    row.add(descriptor.label);
+  }
+}
+
+SpecialField specialChoiceField(SpecialChoices kind)
+{
+  switch (kind) {
+    case SpecialActions: return SpecialAction;
+    case SpecialSwitches:
+    case SpecialInvertedSwitches: return SpecialTrigger;
+    case SpecialIndices: return SpecialIndex;
+    case SpecialModes: return SpecialMode;
+    case SpecialRepeats: return SpecialRepeat;
+    default: return SpecialValue;
+  }
+}
+
+unsigned specialChoiceEnd(SpecialChoices kind)
+{
+  if (specialFocus < 0 || !modelSFEnabled()) return 0;
+  if (kind == SpecialActions) return FUNC_MAX;
+  if (kind == SpecialSwitches || kind == SpecialInvertedSwitches) return SWSRC_LAST + 1;
+  if (kind == SpecialSources) {
+    SpecialDescriptor d{};
+    return specialFieldDescriptor(g_model.customFn[specialFocus], SpecialValue, d) && d.kind == SpecialSource
+           ? unsigned(d.maximum) + 1 : 0;
+  }
+  SpecialDescriptor d{};
+  if (!specialFieldDescriptor(g_model.customFn[specialFocus], specialChoiceField(kind), d)) return 0;
+  // One offset keeps the audio repeat value -1 representable in a list cursor.
+  return d.maximum + (kind == SpecialRepeats ? 2 : 1);
+}
+
+int specialChoiceValue(SpecialChoices kind, unsigned index)
+{
+  if (kind == SpecialActions) return cfn_sorted[index];
+  if (kind == SpecialRepeats) return int(index) - 1;
+  if (kind == SpecialInvertedSwitches) return -int(index);
+  return index;
+}
+
+bool validSpecialFocus()
+{
+  return specialFocus >= 0 && specialFocus < MAX_SPECIAL_FUNCTIONS && modelSFEnabled() &&
+         specialFocusRevision == specialRevision(g_model.customFn[specialFocus], specialFocus);
+}
+
+bool specialChoiceAvailable(SpecialChoices kind, unsigned index)
+{
+  if (!validSpecialFocus() || (kind == SpecialInvertedSwitches && index == 0)) return false;
+  return specialOptionAvailable(g_model.customFn[specialFocus], specialChoiceField(kind),
+                                specialChoiceValue(kind, index));
+}
+
+void fillSpecialChoice(Row& row, SpecialChoices kind, unsigned index)
+{
+  const auto value = specialChoiceValue(kind, index);
+  row.signedNumber(value);
+  char text[32];
+  if (kind == SpecialSources) row.add(getSourceString(value));
+  else row.add(specialOptionLabel(g_model.customFn[specialFocus], specialChoiceField(kind), value, text));
 }
 
 void fillRow(Row& row, uint8_t page, uint16_t index)
 {
   char text[64];
   switch (page) {
+    case SpecialFunctions: {
+      const auto& line = g_model.customFn[index];
+      row.number(index);
+      row.add(line.swtch && line.func < FUNC_MAX ? funcGetLabel(line.func) : "");
+      row.add(line.swtch ? getSwitchPositionName(line.swtch) : "");
+      row.number(line.active);
+      break;
+    }
     case LogicalSwitches: {
       const auto& line = *lswAddress(index);
       row.number(index);
@@ -1751,15 +2240,19 @@ void bluetoothPrepareRioBrowse()
     browse.token = request;
     browse.page = request >> 8;
     browse.next = request >> 16;
-    if (browse.page == Telemetry && (browse.next & CurveBrowseRoute)) {
+    if (browse.page == Telemetry && (browse.next & SpecialBrowseRoute) == SpecialBrowseRoute) {
+      browse.page = SpecialFunctions;
+      browse.next &= ~SpecialBrowseRoute;
+    } else if (browse.page == Telemetry && (browse.next & CurveBrowseRoute)) {
       browse.page = Curves;
       browse.next &= ~CurveBrowseRoute;
     } else if (browse.page == Telemetry && (browse.next & LogicalBrowseRoute)) {
       browse.page = LogicalSwitches;
       browse.next &= ~LogicalBrowseRoute;
     }
-    logicalLive = browse.page == LogicalSwitches;
-    if (logicalLive) logicalLiveModel = activeModelId();
+    ruleLivePage = browse.page == LogicalSwitches || browse.page == SpecialFunctions ? browse.page : 0;
+    if (ruleLivePage) ruleLiveModel = activeModelId();
+    if (browse.page != SpecialFunctions) specialFocus = -1;
     browse.started = now;
     memcpy(browse.activeFile, g_eeGeneral.currModelFilename, sizeof(browse.activeFile));
     browse.first = browse.next;
@@ -1787,7 +2280,32 @@ void bluetoothPrepareRioBrowse()
       sensorFocus = -1;
       sensorLiveEnd = 0;
     }
-    if (browse.page == LogicalSwitches && (browse.next & MixSpecOffset)) {
+    if (browse.page == SpecialFunctions && (browse.next & SpecialFileQuery) == SpecialFileQuery) {
+      previewSlot = -1;
+      browse.specialQuery = browse.next;
+      browse.next = 0;
+      specialFiles.count = 0;
+      specialFiles.more = false;
+      if (validSpecialFocus() && specialFileFunction(g_model.customFn[specialFocus].func))
+        loadSpecialFiles(g_model.customFn[specialFocus].func, browse.specialQuery & 0x0fff);
+    } else if (browse.page == SpecialFunctions && (browse.next & MixSpecOffset)) {
+      previewSlot = -1;
+      const unsigned slot = browse.next & ~MixSpecOffset;
+      if (slot < pageSize(SpecialFunctions)) {
+        specialFocus = slot;
+        specialFocusRevision = specialRevision(g_model.customFn[slot], slot);
+        specialFiles.count = 0;
+        fillSpecialSpec(browse.row, slot);
+      } else {
+        specialFocus = -1;
+        browse.status = 1;
+      }
+      browse.next = pageSize(SpecialFunctions);
+    } else if (browse.page == SpecialFunctions && (browse.next & SpecialChoiceQuery)) {
+      previewSlot = -1;
+      browse.specialQuery = browse.next;
+      browse.next &= SpecialChoiceIndex;
+    } else if (browse.page == LogicalSwitches && (browse.next & MixSpecOffset)) {
       const unsigned slot = browse.next & ~MixSpecOffset;
       previewSlot = -1;
       if (slot < pageSize(LogicalSwitches)) fillLogicalSpec(browse.row, slot);
@@ -1846,7 +2364,7 @@ void bluetoothPrepareRioBrowse()
   }
   prepareSensorLive(now);
   if (!browse.page) {
-    prepareLogicalLive(now);
+    prepareRuleLive(now);
     prepareChannelPreview(now);
     return;
   }
@@ -1871,11 +2389,17 @@ void bluetoothPrepareRioBrowse()
   const auto sensorKind = SensorChoices((browse.sensorQuery >> 8) & 7);
   const bool logicalChoices = browse.logicalQuery != 0;
   const auto logicalKind = LogicalChoices((browse.logicalQuery >> 10) & 3);
-  const unsigned end = logicalChoices ? logicalChoiceEnd(logicalKind) : sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)
+  const bool specialChoices = browse.specialQuery != 0;
+  const bool specialFileChoices = (browse.specialQuery & SpecialFileQuery) == SpecialFileQuery;
+  const auto specialKind = SpecialChoices((browse.specialQuery >> 9) & 7);
+  const unsigned end = specialFileChoices ? specialFiles.count :
+                       specialChoices ? specialChoiceEnd(specialKind) : logicalChoices ? logicalChoiceEnd(logicalKind) : sensorChoices ? sensorChoiceEnd(sensorKind) : curveChoices ? (switches ? 2 * MAX_CURVES + 1 : CURVE_BASE) : choices ? (switches ? unsigned(SWSRC_LAST_IN_MIXES)
                                         : (inputChoices || linkedSource) ? unsigned(INPUTSRC_LAST) : unsigned(MIXSRC_LAST)) + 1
                                         : pageSize(browse.page);
   if (!browse.row.length && !browse.status) {
-    while (!curveChoices && browse.next < end && !(logicalChoices ? logicalChoiceAvailable(logicalKind, browse.next) :
+    while (!curveChoices && browse.next < end && !(specialFileChoices ? true :
+                                           specialChoices ? specialChoiceAvailable(specialKind, browse.next) :
+                                           logicalChoices ? logicalChoiceAvailable(logicalKind, browse.next) :
                                            sensorChoices ? sensorChoiceAvailable(sensorKind, browse.next) :
                                            choices ? (linkedSource ? editorSourceAvailable(browse.next, MIXSRC_FIRST) :
                                                       inputChoices ? inputChoiceAvailable(browse.next, switches) :
@@ -1883,7 +2407,11 @@ void bluetoothPrepareRioBrowse()
                                                        mixChoiceAvailable(browse.next, switches))) :
                                            rowAvailable(browse.page, browse.next))) ++browse.next;
     if (browse.count < RowsPerRead && browse.next < end) {
-      if (logicalChoices) fillLogicalChoice(browse.row, logicalKind, browse.next++);
+      if (specialFileChoices) {
+        row.number((specialFiles.generation << 4) | browse.next);
+        row.add(specialFiles.names[browse.next++], LEN_FUNCTION_NAME);
+      } else if (specialChoices) fillSpecialChoice(browse.row, specialKind, browse.next++);
+      else if (logicalChoices) fillLogicalChoice(browse.row, logicalKind, browse.next++);
       else if (sensorChoices) fillSensorChoice(browse.row, sensorKind, browse.next++);
       else if (curveChoices) {
         const int value = switches ? int(browse.next) - MAX_CURVES : browse.next;
@@ -1896,12 +2424,14 @@ void bluetoothPrepareRioBrowse()
     }
   }
   if (!browse.row.length || browse.status) {
-    const uint16_t next = browse.next | (logicalChoices ? browse.logicalQuery & ~LogicalChoiceIndex :
+    const uint16_t next = specialFileChoices ? SpecialFileQuery | specialFiles.next :
+                           browse.next | (specialChoices ? browse.specialQuery & ~SpecialChoiceIndex :
+                                         logicalChoices ? browse.logicalQuery & ~LogicalChoiceIndex :
                                          sensorChoices ? browse.sensorQuery & 0xff00 :
                                          choices ? browse.mixQuery & (~ChoiceIndexMask |
                                              ((inputChoices || linkedSource) ? TelemetrySourceChoices | LinkedSourceChoices : 0)) : 0);
     const uint8_t packet[20] = {1, 9, browse.token, browse.page, browse.count,
-                                uint8_t(!browse.status && browse.next < end),
+                                uint8_t(!browse.status && (specialFileChoices ? specialFiles.more : browse.next < end)),
                                 uint8_t(next), uint8_t(next >> 8), browse.status};
     if (bluetoothQueueRioBrowse(packet)) {
       if (!browse.status && browse.page == Telemetry && browse.first < SensorChoiceQuery) {
