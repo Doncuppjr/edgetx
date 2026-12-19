@@ -24,7 +24,7 @@
 
 namespace {
 
-enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry };
+enum Page : uint8_t { Catalog = 1, Inputs, Mixes, Outputs, Telemetry, Curves };
 constexpr unsigned RowsPerRead = 12;
 constexpr unsigned FragmentBytes = 13;
 constexpr uint16_t MixSpecOffset = 0x8000;
@@ -36,6 +36,14 @@ constexpr uint16_t InvertedChoice = 0x8000;
 constexpr uint8_t MixFieldEdit = 0x40;
 constexpr uint8_t OutputFieldEdit = 0xc0;
 constexpr uint8_t SensorFieldEdit = 0x20;
+constexpr uint8_t CurveEditMarker = 0xc0;
+constexpr uint8_t CurveEditMask = 0x1f;
+constexpr uint8_t CurvePointX = 0x20;
+constexpr uint8_t CurveShapeType = 0x40;
+constexpr uint8_t CurvePointCount = 0x41;
+constexpr uint8_t CurveSmooth = 0x42;
+constexpr unsigned CurveSamples = 49;
+static_assert(MAX_CURVES <= CurveEditMask + 1);
 constexpr uint16_t SensorAddQuery = 0x80ff;
 constexpr uint16_t SensorChoiceQuery = 0x4000;
 constexpr char sensorLabelAlphabet[] =
@@ -893,8 +901,63 @@ uint8_t applyLineCommand(const uint8_t (&request)[7])
 }
 #endif
 
+int curveCount(unsigned index)
+{
+  return 5 + g_model.curves[index].points;
+}
+
+bool validCurve(unsigned index)
+{
+  return index < MAX_CURVES && curveCount(index) >= 2 && curveCount(index) <= MAX_POINTS_PER_CURVE;
+}
+
+uint32_t curveRevision(unsigned index)
+{
+  const auto& curve = g_model.curves[index];
+  uint32_t revision = rowRevision(curve, index);
+  const auto* points = curveAddress(index);
+  const int count = curveCount(index);
+  const int size = curve.type == CURVE_TYPE_CUSTOM ? 2 * count - 2 : count;
+  for (int i = 0; i < size; ++i)
+    revision = (revision ^ uint8_t(points[i])) * 16777619u;
+  return revision & 0xffffffu;
+}
+
+uint8_t applyCurveEdit(const uint8_t (&request)[7])
+{
+  const unsigned index = request[1] & CurveEditMask;
+  const auto operation = request[2];
+  const int value = int8_t(request[3]);
+  const uint32_t revision = uint32_t(request[4]) | (uint32_t(request[5]) << 8) |
+                            (uint32_t(request[6]) << 16);
+  MixerExclusion lock;
+  if (modelMayBeLive()) return Live;
+  if (!modelCurvesEnabled()) return Invalid;
+  if (!validCurve(index) || revision != curveRevision(index)) return Stale;
+  auto& curve = g_model.curves[index];
+  switch (operation) {
+    case CurveShapeType:
+      return value >= 0 && configureCurve(index, value, curveCount(index)) ? Applied : Invalid;
+    case CurvePointCount:
+      return value >= 0 && configureCurve(index, curve.type, value) ? Applied : Invalid;
+    case CurveSmooth:
+      if (value != 0 && value != 1) return Invalid;
+      if (curve.smooth != value) {
+        curve.smooth = value;
+        storageDirty(EE_MODEL);
+      }
+      return Applied;
+    default:
+      if (operation >= CurveShapeType) return Invalid;
+      return setCurvePoint(index, operation & CurveEditMask, operation & CurvePointX, value)
+          ? Applied : Invalid;
+  }
+}
+
 uint8_t applyEdit(const uint8_t (&request)[7])
 {
+  if (request[0] == 0xff && (request[1] & ~CurveEditMask) == CurveEditMarker)
+    return applyCurveEdit(request);
 #if defined(GUI) && defined(COLORLCD)
   if (request[0] == 0xff && (request[1] & 0xf0) == 0xe0)
     return applyLineCommand(request);
@@ -1005,6 +1068,7 @@ unsigned pageSize(uint8_t page)
     case Mixes: return getMixCount();
     case Outputs: return MAX_OUTPUT_CHANNELS;
     case Telemetry: return MAX_TELEMETRY_SENSORS;
+    case Curves: return modelCurvesEnabled() ? MAX_CURVES : 0;
     default: return 0;
   }
 }
@@ -1015,6 +1079,7 @@ bool rowAvailable(uint8_t page, uint16_t index)
     case Inputs: return EXPO_VALID(expoAddress(index));
     case Mixes: return mixLineExists(*mixAddress(index));
     case Telemetry: return g_model.telemetrySensors[index].isAvailable();
+    case Curves: return validCurve(index);
     default: return true;
   }
 }
@@ -1269,10 +1334,59 @@ void prepareChannelPreview(tmr10ms_t now)
   if (bluetoothQueueRioBrowse(packet)) previewSent = now;
 }
 
+void putCurvePercent(char* destination, int value)
+{
+  constexpr char digits[] = "0123456789abcdef";
+  const int encoded = limit<int>(-100, value, 100) + 100;
+  destination[0] = digits[encoded >> 4];
+  destination[1] = digits[encoded & 0xf];
+}
+
+void fillCurveSpec(Row& row, unsigned index)
+{
+  const auto& curve = g_model.curves[index];
+  const auto* points = curveAddress(index);
+  const int count = curveCount(index);
+  row.number(index);
+  row.number(curveRevision(index));
+  row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
+  row.add(curve.name, sizeof(curve.name));
+  row.number(curve.type);
+  row.number(curve.smooth);
+  row.number(count);
+  row.number(MAX_POINTS_PER_CURVE);
+  row.add(STR_CURVE_TYPES[CURVE_TYPE_STANDARD]);
+  row.add(STR_CURVE_TYPES[CURVE_TYPE_CUSTOM]);
+
+  char coordinates[MAX_POINTS_PER_CURVE * 4];
+  for (int i = 0; i < count; ++i) {
+    const int x = curve.type == CURVE_TYPE_CUSTOM && i > 0 && i < count - 1
+        ? points[count + i - 1] : -100 + 200 * i / (count - 1);
+    putCurvePercent(coordinates + i * 4, x);
+    putCurvePercent(coordinates + i * 4 + 2, points[i]);
+  }
+  row.add(coordinates, count * 4);
+  char preview[CurveSamples * 2];
+  for (unsigned i = 0; i < CurveSamples; ++i) {
+    const int x = -RESX + int(i * 2 * RESX / (CurveSamples - 1));
+    putCurvePercent(preview + i * 2, calcRESXto100(applyCustomCurve(x, index)));
+  }
+  row.add(preview, sizeof(preview));
+}
+
 void fillRow(Row& row, uint8_t page, uint16_t index)
 {
   char text[64];
   switch (page) {
+    case Curves: {
+      const auto& curve = g_model.curves[index];
+      row.number(index);
+      row.add(curve.name, sizeof(curve.name));
+      row.add(STR_CURVE_TYPES[curve.type]);
+      row.number(curveCount(index));
+      row.number(curve.smooth);
+      break;
+    }
     case Catalog: {
       const auto* model = modelCellManager[index];
       row.add(model->modelName, LEN_MODEL_NAME);
@@ -1407,7 +1521,13 @@ void bluetoothPrepareRioBrowse()
       sensorFocus = -1;
       sensorLiveEnd = 0;
     }
-    if (browse.page == Outputs && (browse.next & MixSpecOffset)) {
+    if (browse.page == Curves && (browse.next & MixSpecOffset)) {
+      const unsigned index = browse.next & ~MixSpecOffset;
+      previewSlot = -1;
+      if (index < pageSize(Curves) && validCurve(index)) fillCurveSpec(browse.row, index);
+      else browse.status = 1;
+      browse.next = pageSize(Curves);
+    } else if (browse.page == Outputs && (browse.next & MixSpecOffset)) {
       const unsigned channel = browse.next & ~MixSpecOffset;
       if (channel < MAX_OUTPUT_CHANNELS) {
         previewSlot = channel;

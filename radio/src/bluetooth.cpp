@@ -183,7 +183,7 @@ static bool receiveRioBrowseRequest(const uint8_t* line, unsigned length)
     }
     return true;
   }
-  if (((request >> 8) & 0xff) <= 5)
+  if (((request >> 8) & 0xff) <= 6)
     rioBrowseRequest.store(request | 0x8000u, std::memory_order_release);
   return true;
 }
@@ -1128,6 +1128,7 @@ void bluetoothPrepareRioModel()
   settings[16] = MAX_OUTPUT_CHANNELS;
   settings[17] = 2;  // Input field editor version
   settings[18] = 1;  // Extended Mixes editor
+  settings[19] = modelCurvesEnabled();
 #endif
   const auto putModule = [&settings](unsigned offset, uint8_t index) {
     const auto& module = g_model.moduleData[index];
