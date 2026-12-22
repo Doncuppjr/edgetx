@@ -132,9 +132,16 @@ bool checkSportPacket(const uint8_t * packet)
 }
 
 #define SPORT_DATA_U8(packet)   (packet[4])
-#define SPORT_DATA_S32(packet)  (*((int32_t *)(packet+4)))
-#define SPORT_DATA_U32(packet)  (*((uint32_t *)(packet+4)))
-#define HUB_DATA_U16(packet)    (*((uint16_t *)(packet+4)))
+
+static uint16_t sportReadU16(const uint8_t * data)
+{
+  return uint16_t(data[0]) | (uint16_t(data[1]) << 8);
+}
+
+static uint32_t sportReadU32(const uint8_t * data)
+{
+  return uint32_t(sportReadU16(data)) | (uint32_t(sportReadU16(data + 2)) << 16);
+}
 
 uint16_t servosState;
 uint16_t rboxState;
@@ -259,8 +266,8 @@ void sportProcessTelemetryPacketWithoutCrc(uint8_t module, uint8_t origin, const
 {
   uint8_t physicalId = packet[0] & 0x1F;
   uint8_t primId = packet[1];
-  uint16_t dataId = *((uint16_t *)(packet+2));
-  uint32_t data = SPORT_DATA_S32(packet);
+  uint16_t dataId = sportReadU16(packet + 2);
+  uint32_t data = sportReadU32(packet + 4);
 
 #if defined(BLUETOOTH)
   if (g_eeGeneral.bluetoothMode == BLUETOOTH_TELEMETRY &&
@@ -307,7 +314,7 @@ void sportProcessTelemetryPacketWithoutCrc(uint8_t module, uint8_t origin, const
       }
     }
     else if (dataId == XJT_VERSION_ID) {
-      telemetryData.xjtVersion = HUB_DATA_U16(packet);
+      telemetryData.xjtVersion = sportReadU16(packet + 4);
       if (!isRasValueValid()) {
         telemetryData.setSwr(module, 0);
       }
@@ -326,7 +333,7 @@ void sportProcessTelemetryPacketWithoutCrc(uint8_t module, uint8_t origin, const
         (telemetryData.telemetryValid & originMask)) {
       if ((dataId >> 8) == 0) {
         // The old FrSky IDs
-        processHubPacket(dataId, HUB_DATA_U16(packet));
+        processHubPacket(dataId, sportReadU16(packet + 4));
       } else if (!IS_HIDDEN_TELEMETRY_VALUE(dataId)) {
         if (dataId == ADC1_ID || dataId == ADC2_ID || dataId == BATT_ID || dataId == RAS_ID) {
           data = SPORT_DATA_U8(packet);

@@ -878,7 +878,7 @@ void evalFlightModeMixes(uint8_t mode, uint8_t tick10ms)
   bitfield_channels_t dirtyChannels = all_channels_dirty;
 
   // Calculate locally and then copy to mixState array - prevent UI seeing phantom values while calculating
-  bool activeMixes[MAX_MIXERS];
+  bool activeMixes[MAX_MIXERS] = {};
 
   do {
     bitfield_channels_t passDirtyChannels = 0;
@@ -1051,7 +1051,7 @@ void evalFlightModeMixes(uint8_t mode, uint8_t tick10ms)
             int32_t rate = (int32_t) tick10ms << (DEL_MULT_SHIFT+11);  // = DEL_MULT*2048*tick10ms
             // rate equals a full range for one second; if less time is passed rate is accordingly smaller
             // if one second passed, rate would be 2048 (full motion)*256(recalculated weight)*100(100 ticks needed for one second)
-            int32_t currentValue = ((int32_t) v<<DEL_MULT_SHIFT);
+            int32_t currentValue = (int32_t)v * (1 << DEL_MULT_SHIFT);
             int32_t precMult = md->speedPrec ? 1 : 10;
             if (diff > 0) {
               if (s_mixer_first_run_done && md->speedUp > 0) {
@@ -1279,7 +1279,7 @@ void evalMixes(uint8_t tick10ms)
     // at the end chans[i] = chans[i]/256 =>  -1024..1024
     // interpolate value with min/max so we get smooth motion from center to stop
     // this limits based on v original values and min=-1024, max=1024  RESX=1024
-    int32_t q = (flightModesFade ? (sum_chans512[i] / weight) << 4 : chans[i]);
+    int32_t q = (flightModesFade ? (sum_chans512[i] / weight) * 16 : chans[i]);
 
     ex_chans[i] = q / 256;
 
