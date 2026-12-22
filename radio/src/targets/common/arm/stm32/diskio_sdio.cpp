@@ -31,6 +31,10 @@
 
 #include "hal.h"
 
+#if !defined(BOOT)
+#include "os/task.h"
+#endif
+
 
 #if defined(STORAGE_USE_SDIO)
 
