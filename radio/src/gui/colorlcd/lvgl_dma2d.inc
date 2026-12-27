@@ -4,7 +4,7 @@
 #include "stm32_hal_ll.h"
 #ifdef LIVE_RENDER_PROBE
 #include "render_probe.h"
-extern unsigned dmaProbeMode;
+extern unsigned dmaProbeMode, dmaPace;
 extern uint32_t dmaStats[6];
 #endif
 
@@ -49,26 +49,42 @@ static bool dmaOpaque(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
   rp_count(33, rp_time()-ts);
   ts = rp_time();
 #endif
+  // Keep each burst short enough for other tasks that execute from SDRAM.
+  unsigned pace = 8;
+#ifdef LIVE_RENDER_PROBE
+  if (dmaProbeMode) pace = dmaPace;
+#endif
+  const unsigned previous = DMA2D->AMTCR;
+  DMA2D->AMTCR = pace ? DMA2D_AMTCR_EN | (pace << 8) : 0;
   DMA2D->CR = src ? 0 : LL_DMA2D_MODE_R2M;
-  DMA2D->IFCR = 0x3f;
   DMA2D->OPFCCR = LL_DMA2D_OUTPUT_MODE_RGB565;
-  DMA2D->OMAR = uintptr_t(dst);
   DMA2D->OOR = stride-w;
-  DMA2D->NLR = (w << 16) | h;
   if (src) {
-    DMA2D->FGMAR = uintptr_t(src);
     DMA2D->FGOR = pitch-w;
     DMA2D->FGPFCCR = LL_DMA2D_INPUT_MODE_RGB565;
   } else {
     DMA2D->OCOLR = d->color.full;
   }
-  DMA2D->CR |= DMA2D_CR_START;
-  unsigned budget = 4000000;
-  while ((DMA2D->CR & DMA2D_CR_START) && --budget) {}
-  bool ok = budget && (DMA2D->ISR & DMA2D_ISR_TCIF);
-  if (!budget) {
-    LL_DMA2D_DeInit(DMA2D);
+  const unsigned rows = 2048 / w;
+  bool ok = true;
+  unsigned starts = 0;
+  for (unsigned y=0; y<h; y+=rows) {
+    const unsigned count = (h-y < rows) ? h-y : rows;
+    DMA2D->IFCR = 0x3f;
+    DMA2D->OMAR = uintptr_t(dst+y*stride);
+    DMA2D->NLR = (w << 16) | count;
+    if (src) DMA2D->FGMAR = uintptr_t(src+y*pitch);
+    DMA2D->CR |= DMA2D_CR_START;
+    ++starts;
+    unsigned budget = 4000000;
+    while ((DMA2D->CR & DMA2D_CR_START) && --budget) {}
+    if (!budget || !(DMA2D->ISR & DMA2D_ISR_TCIF)) {
+      if (!budget) LL_DMA2D_DeInit(DMA2D);
+      ok = false;
+      break;
+    }
   }
+  DMA2D->AMTCR = previous;
   __DSB();
 #if __DCACHE_PRESENT == 1U
   // Only the UI task owns the back buffer. Discard speculative line fills.
@@ -78,7 +94,7 @@ static bool dmaOpaque(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
 #endif
 #ifdef LIVE_RENDER_PROBE
   rp_count(32, rp_time()-ts);
-  rp_count(34, 1);
+  rp_count(34, starts);
   rp_count(35, w*h);
   if (dmaProbeMode) {
     dmaStats[src ? 1 : 0]++;
