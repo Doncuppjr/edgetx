@@ -1,3 +1,4 @@
+#include "gui/colorlcd/panel_damage.h"
 #include "render_probe.h"
 #include <atomic>
 unsigned dmaProbeMode;
@@ -69,7 +70,7 @@ extern "C" void rp_startloop(){
   // Switch at a frame boundary on the UI task, never mid-transfer from CLI.
   memset(dmaStats,0,sizeof(dmaStats));
   dmaProbeMode=requestedDmaMode;
-  overdraw=requestedOverdraw;previousFrame=nullptr;
+  panelResetDamage();overdraw=requestedOverdraw;previousFrame=nullptr;
   n=0;started=portGET_RUN_TIME_COUNTER_VALUE();state.store(2);
  }
  if(state.load()!=2)return;
@@ -96,6 +97,7 @@ static int cliProbe(const char **argv){
  switch (argv[1][1]) {
    case 'b': requestedDmaMode=6; break;
    case 'k': requestedDmaMode=7; break;
+   case 'u': requestedDmaMode=8; break;
    case 's': requestedDmaMode=1; break; // software
    case 'v': requestedDmaMode=3; break; // check each DMA output
    case 'f': requestedDmaMode=4; break; // fills alone

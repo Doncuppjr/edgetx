@@ -185,8 +185,8 @@ static void init_lvgl_disp_drv()
 #include "lvgl_dma2d.inc"
 #endif
 
-#if defined(__thumb2__) && !defined(SIMU) && !LV_USE_GPU_STM32_DMA2D && LV_COLOR_DEPTH == 16 && !LV_COLOR_16_SWAP
-#define ETX_PANEL_COPY
+#include "panel_damage.h"
+#ifdef ETX_PANEL_COPY
 #include "panel_copy.inc"
 #endif
 
@@ -225,6 +225,11 @@ void lcdInitDisplayDriver()
     if (sw && sw->blend == lv_draw_sw_blend_basic) {
 #ifdef ETX_PANEL_COPY
       sw->blend = panelBlend;
+      if (disp_drv.direct_mode && !disp_drv.sw_rotate && !disp_drv.rotated &&
+          disp_drv.draw_ctx->buffer_copy == lv_draw_sw_buffer_copy) {
+        disp_drv.draw_ctx->buffer_copy = panelSync;
+        trackDisplay = true;
+      }
 #else
       sw->blend = dmaBlend;
 #endif

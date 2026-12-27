@@ -23,6 +23,102 @@ static inline void copyBlocks(uint8_t *dst, const uint8_t *src, size_t bytes)
   }
 }
 
+// A clear bit means this tile still contains the immutable wallpaper in
+// this particular framebuffer. Unknown content always starts dirty.
+constexpr unsigned tileWidth = 32, tileHeight = 8;
+constexpr unsigned columns = (LCD_W + tileWidth - 1) / tileWidth;
+static_assert(columns <= 32 && LCD_W % 16 == 0);
+constexpr uint32_t allTiles = UINT32_MAX >> (32 - columns);
+static uint32_t dirty[2][(LCD_H + tileHeight - 1) / tileHeight];
+static const void *wallpaper;
+static bool trackDisplay;
+
+void panelWallpaper(const void *data)
+{
+  wallpaper = data;
+  memset(dirty, 0xff, sizeof(dirty));
+}
+
+static uint32_t *panelMap(void *buf)
+{
+  if (!trackDisplay || !wallpaper || !buf) return nullptr;
+#ifdef LIVE_RENDER_PROBE
+  if (dmaProbeMode == 8) return nullptr;
+#endif
+  if (buf == disp_buf.buf1) return dirty[0];
+  if (buf == disp_buf.buf2) return dirty[1];
+  return nullptr;
+}
+
+void panelDamage(void *buf, const lv_area_t *area)
+{
+  auto map = panelMap(buf);
+  if (!map) return;
+  const lv_area_t screen = {0, 0, LCD_W - 1, LCD_H - 1};
+  lv_area_t a;
+  if (!_lv_area_intersect(&a, area, &screen)) return;
+  const uint32_t bits = (UINT32_MAX << (a.x1 / tileWidth)) &
+                        (UINT32_MAX >> (31 - a.x2 / tileWidth));
+  for (unsigned y = a.y1 / tileHeight; y <= a.y2 / tileHeight; ++y)
+    map[y] |= bits;
+}
+
+static void panelSync(lv_draw_ctx_t *ctx, void *dst, lv_coord_t stride,
+                      const lv_area_t *area, void *src, lv_coord_t srcStride,
+                      const lv_area_t *srcArea)
+{
+  panelDamage(dst, area);
+  lv_draw_sw_buffer_copy(ctx, dst, stride, area, src, srcStride, srcArea);
+}
+
+static void stagedCopy(uint8_t *dst, const uint8_t *src, size_t bytes)
+{
+  for (size_t i = 0; i < bytes; i += sizeof(panelScratch)) {
+    const size_t left = bytes - i;
+    const size_t n = left < sizeof(panelScratch) ? left : sizeof(panelScratch);
+    copyBlocks(panelScratch, src + i, n);
+    copyBlocks(dst + i, panelScratch, n);
+  }
+}
+
+// Combine adjacent damaged tiles into spans, including a short last row.
+static size_t restoreTiles(uint32_t *map, uint8_t *dst, const uint8_t *src)
+{
+  constexpr unsigned pitch = LCD_W * 2;
+  size_t copied = 0;
+  for (unsigned y = 0; y < LCD_H; y += tileHeight) {
+    auto &row = map[y / tileHeight];
+    uint32_t bits = row & allTiles;
+    row = 0;
+    if (!bits) continue;
+    const unsigned h = LCD_H - y < tileHeight ? LCD_H - y : tileHeight;
+    if (bits == allTiles) {
+      stagedCopy(dst + y*pitch, src + y*pitch, h*pitch);
+      copied += h*pitch;
+      continue;
+    }
+    while (bits) {
+      unsigned first = __builtin_ctz(bits);
+      unsigned end = first + __builtin_ctz(~(bits >> first));
+      bits &= end == 32 ? 0u : UINT32_MAX << end;
+      unsigned x = first * tileWidth;
+      unsigned right = end * tileWidth < LCD_W ? end * tileWidth : LCD_W;
+      unsigned n = (right - x) * 2;
+      for (unsigned line = y; line < y + h; ++line) {
+        unsigned offset = line * pitch + x * 2;
+        stagedCopy(dst + offset, src + offset, n);
+      }
+      copied += n*h;
+    }
+  }
+  return copied;
+}
+
+void panelResetDamage()
+{
+  memset(dirty, 0xff, sizeof(dirty));
+}
+
 static bool copyPanelRows(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
 {
   if (!d->src_buf || d->opa < LV_OPA_MAX || d->mask_buf ||
@@ -53,20 +149,24 @@ static bool copyPanelRows(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
 #ifdef LIVE_RENDER_PROBE
   const auto start = rp_time();
   if (dmaProbeMode == 6) {
+    panelDamage(ctx->buf, &a);
     lv_draw_sw_blend_basic(ctx, d);
     rp_count(59, rp_time() - start);
     return true;
   }
 #endif
-  for (size_t i = 0; i < bytes; i += sizeof(panelScratch)) {
-    const size_t left = bytes - i;
-    const size_t n = left < sizeof(panelScratch) ? left : sizeof(panelScratch);
-    copyBlocks(panelScratch, src + i, n);
-    copyBlocks(dst + i, panelScratch, n);
+  auto map = panelMap(ctx->buf);
+  [[maybe_unused]] size_t copied = bytes;
+  if (map && src == wallpaper && a.y1 == 0 && a.y2 == LCD_H - 1 &&
+      ctx->buf_area->y1 == 0 && d->blend_area->y1 == 0) {
+    copied = restoreTiles(map, dst, src);
+  } else {
+    panelDamage(ctx->buf, &a);
+    stagedCopy(dst, src, bytes);
   }
 #ifdef LIVE_RENDER_PROBE
   rp_count(59, rp_time() - start);
-  rp_count(63, bytes / sizeof(lv_color_t));
+  rp_count(63, copied / sizeof(lv_color_t));
   if (lv_area_get_height(&a) == LCD_H) rp_count(65, 1);
   if (dmaProbeMode == 7) {
     rp_count(66, bytes / sizeof(lv_color_t));
@@ -78,9 +178,14 @@ static bool copyPanelRows(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
 
 static void panelBlend(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
 {
+  if (copyPanelRows(ctx, d)) return;
+  if (panelMap(ctx->buf)) {
+    lv_area_t a;
+    if (_lv_area_intersect(&a, d->blend_area, ctx->clip_area))
+      panelDamage(ctx->buf, &a);
+  }
 #ifdef ETX_DMA_BLEND
-  // Keep the explicitly selected DMA backend for its supported operations.
   if (dmaOpaque(ctx, d)) return;
 #endif
-  if (!copyPanelRows(ctx, d)) lv_draw_sw_blend_basic(ctx, d);
+  lv_draw_sw_blend_basic(ctx, d);
 }

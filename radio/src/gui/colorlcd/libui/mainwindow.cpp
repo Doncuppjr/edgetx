@@ -20,6 +20,7 @@
  */
 
 #include "mainwindow.h"
+#include "../panel_damage.h"
 
 #include "board.h"
 #include "debug.h"
@@ -113,6 +114,7 @@ void MainWindow::shutdown()
   clear();
   emptyTrash();
 
+  panelWallpaper(nullptr);
   backgroundBitmap = nullptr;
 }
 
@@ -144,6 +146,7 @@ bool MainWindow::setBackgroundImage(std::string& fileName)
 
   // ensure you delete old bitmap
   if (backgroundBitmap != nullptr) {
+    panelWallpaper(nullptr);
     backgroundBitmap->removeCanvas();
     delete backgroundBitmap;
   }
@@ -153,6 +156,7 @@ bool MainWindow::setBackgroundImage(std::string& fileName)
 
   if (backgroundBitmap) {
     auto canvas = backgroundBitmap->addCanvas(this);
+    panelWallpaper(lv_canvas_get_img(canvas)->data);
     lv_obj_move_background(canvas);
     lv_obj_add_event_cb(canvas, wallpaperCover, LV_EVENT_COVER_CHECK, nullptr);
     return true;

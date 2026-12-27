@@ -20,6 +20,7 @@
  */
 
 #include "lua_widget.h"
+#include "gui/colorlcd/panel_damage.h"
 #include "edgetx.h"
 #ifdef LIVE_RENDER_PROBE
 #include "render_probe.h"
@@ -224,6 +225,8 @@ void LuaWidget::redraw_cb(lv_event_t* e)
                         (uint16_t*)draw_ctx->buf};
 
     buf.setDrawCtx(draw_ctx);
+    // Legacy Lua drawing can write pixels outside the LVGL blend callback.
+    panelDamage(draw_ctx->buf, &clipping);
 
     buf.setOffset(obj_coords.x1 - a.x1, obj_coords.y1 - a.y1);
     buf.setClippingRect(clipping.x1 - a.x1, clipping.x2 + 1 - a.x1,
