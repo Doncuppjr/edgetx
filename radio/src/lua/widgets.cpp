@@ -105,6 +105,7 @@ void luaLoadWidgetCallback(const char* filename)
 
   int optionDefinitionsReference = LUA_REFNIL, createFunction = LUA_REFNIL, updateFunction = LUA_REFNIL,
       refreshFunction = LUA_REFNIL, backgroundFunction = LUA_REFNIL, translateFunction = LUA_REFNIL;
+  int needsRefreshFunction = LUA_REFNIL;
   bool lvglLayout = false;
 
   luaL_checktype(lsWidgets, -1, LUA_TTABLE);
@@ -134,6 +135,10 @@ void luaLoadWidgetCallback(const char* filename)
       backgroundFunction = luaL_ref(lsWidgets, LUA_REGISTRYINDEX);
       lua_pushnil(lsWidgets);
     }
+    else if (!strcmp(key, "needsRefresh") && lua_isfunction(lsWidgets, -1)) {
+      needsRefreshFunction = luaL_ref(lsWidgets, LUA_REGISTRYINDEX);
+      lua_pushnil(lsWidgets);
+    }
     else if (!strcmp(key, "translate")) {
       translateFunction = luaL_ref(lsWidgets, LUA_REGISTRYINDEX);
       lua_pushnil(lsWidgets);
@@ -148,7 +153,7 @@ void luaLoadWidgetCallback(const char* filename)
     if (options) {
       new LuaWidgetFactory(strdup(name), options, optionDefinitionsReference,
               createFunction, updateFunction, refreshFunction, backgroundFunction,
-              translateFunction, lvglLayout, filename);
+              needsRefreshFunction, translateFunction, lvglLayout, filename);
       TRACE("Loaded Lua widget %s", name);
     }
   }

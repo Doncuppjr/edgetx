@@ -6,6 +6,7 @@ extern "C" {
 void rp_count(unsigned id,unsigned value);
 uint32_t rp_time(void);
 uint32_t rp_task(void);
+int rp_overdraw(unsigned bit);
 void rp_startloop(void);
 void rp_endloop(void);
 void rp_invalidate(void);

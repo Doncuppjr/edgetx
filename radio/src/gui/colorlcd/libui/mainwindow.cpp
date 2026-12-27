@@ -116,6 +116,28 @@ void MainWindow::shutdown()
   backgroundBitmap = nullptr;
 }
 
+// LVGL 8.4 uses the cover-event payload itself as an area in lv_img.c.
+// For our untransformed RGB565 wallpaper the canvas covers its entire bounds.
+// Let LVGL start there instead of first painting the window underneath.
+static void wallpaperCover(lv_event_t* e)
+{
+#ifdef LIVE_RENDER_PROBE
+  if (!rp_overdraw(1)) return;
+#endif
+  auto obj = lv_event_get_target(e);
+  auto info = static_cast<lv_cover_check_info_t*>(lv_event_get_param(e));
+  if (info->res == LV_COVER_RES_MASKED || !info->area ||
+      lv_img_get_angle(obj) || lv_img_get_zoom(obj) != LV_IMG_ZOOM_NONE ||
+      lv_obj_get_style_opa(obj, LV_PART_MAIN) != LV_OPA_COVER ||
+      lv_obj_get_style_img_opa(obj, LV_PART_MAIN) != LV_OPA_COVER)
+    return;
+
+  lv_area_t bounds;
+  lv_obj_get_content_coords(obj, &bounds);
+  if (_lv_area_is_in(info->area, &bounds, 0))
+    info->res = LV_COVER_RES_COVER;
+}
+
 bool MainWindow::setBackgroundImage(std::string& fileName)
 {
   if (fileName.empty()) return false;
@@ -130,7 +152,9 @@ bool MainWindow::setBackgroundImage(std::string& fileName)
   backgroundBitmap = BitmapBuffer::loadBitmap(fileName.c_str(), BMP_RGB565);
 
   if (backgroundBitmap) {
-    lv_obj_move_background(backgroundBitmap->addCanvas(this));
+    auto canvas = backgroundBitmap->addCanvas(this);
+    lv_obj_move_background(canvas);
+    lv_obj_add_event_cb(canvas, wallpaperCover, LV_EVENT_COVER_CHECK, nullptr);
     return true;
   }
 

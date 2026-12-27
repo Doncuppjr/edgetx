@@ -2,9 +2,11 @@
 #include <atomic>
 unsigned dmaProbeMode;
 static unsigned requestedDmaMode;
+static unsigned requestedOverdraw, overdraw = 3;
+extern "C" int rp_overdraw(unsigned bit){return overdraw & bit;}
 uint32_t dmaStats[6];
 namespace renderprobe {
-constexpr unsigned N=300,F=60;
+constexpr unsigned N=300,F=70;
 struct Sample{uint32_t v[F];};
 static Sample samples[N] __attribute__((section(".sdram"),aligned(32)));
 static std::atomic<int> state{0};
@@ -56,6 +58,7 @@ extern "C" void rp_startloop(){
   // Switch at a frame boundary on the UI task, never mid-transfer from CLI.
   memset(dmaStats,0,sizeof(dmaStats));
   dmaProbeMode=requestedDmaMode;
+  overdraw=requestedOverdraw;
   n=0;started=portGET_RUN_TIME_COUNTER_VALUE();state.store(2);
  }
  if(state.load()!=2)return;
@@ -66,7 +69,7 @@ extern "C" void rp_endloop(){
  if(!cur)return;
  cur->v[1]=rp_time()-beginTime;cur->v[2]=rp_task()-beginCpu;
  cur=nullptr;
- if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);dmaProbeMode=0;state.store(3);}
+ if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);dmaProbeMode=0;overdraw=3;state.store(3);}
 }
 extern "C" void rp_invalidate(){
  if(!cur)return;
@@ -77,6 +80,7 @@ static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
  if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix s SW, v verify, c copy, f fill");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
+ requestedOverdraw=argv[1][1]=='s'?0:argv[1][1]=='w'?1:argv[1][1]=='t'?2:3;
  switch (argv[1][1]) {
    case 's': requestedDmaMode=1; break; // software
    case 'v': requestedDmaMode=3; break; // check each DMA output

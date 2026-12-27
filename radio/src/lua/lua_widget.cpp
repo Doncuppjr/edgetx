@@ -20,6 +20,9 @@
  */
 
 #include "lua_widget.h"
+#ifdef LIVE_RENDER_PROBE
+#include "render_probe.h"
+#endif
 
 #include "lua_api.h"
 #include "lua_event.h"
@@ -321,8 +324,35 @@ void LuaWidget::foreground()
       luaScriptManager = save;
       UNPROTECT_LUA();
     } else {
-      // Force call to redraw_cb()
-      invalidate();
+      // Legacy widgets opt in. Only an explicit false skips this request.
+      // Damage from another object still invokes redraw_cb normally.
+      bool redraw = true;
+      const int ref = luaFactory()->needsRefreshFunction;
+      if (!fullscreen && !errorMessage && lsWidgets && ref != LUA_REFNIL) {
+        auto save = luaScriptManager;
+        PROTECT_LUA() {
+          luaScriptManager = this;
+          luaSetInstructionsLimit(lsWidgets, MAX_INSTRUCTIONS);
+          lua_rawgeti(lsWidgets, LUA_REGISTRYINDEX, ref);
+          lua_rawgeti(lsWidgets, LUA_REGISTRYINDEX, luaScriptContextRef);
+          lua_pushboolean(lsWidgets, BLINK_ON_PHASE != 0);
+          if (lua_pcall(lsWidgets, 2, 1, 0) == LUA_OK) {
+            redraw = !lua_isboolean(lsWidgets, -1) || lua_toboolean(lsWidgets, -1);
+            lua_pop(lsWidgets, 1);
+          } else {
+            setErrorMessage("needsRefresh()");
+          }
+        } else {
+          setErrorMessage("needsRefresh() protection");
+        }
+        luaScriptManager = save;
+        UNPROTECT_LUA();
+      }
+#ifdef LIVE_RENDER_PROBE
+      if (!rp_overdraw(2)) redraw = true;
+      rp_count(redraw ? 60 : 61, 1);
+#endif
+      if (redraw) invalidate();
     }
   }
 

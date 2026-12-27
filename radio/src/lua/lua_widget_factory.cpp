@@ -30,7 +30,7 @@
 
 LuaWidgetFactory::LuaWidgetFactory(const char* name, WidgetOption* widgetOptions, int optionDefinitionsReference,
                                    int createFunction, int updateFunction, int refreshFunction,
-                                   int backgroundFunction, int translateFunction, bool lvglLayout,
+                                   int backgroundFunction, int needsRefreshFunction, int translateFunction, bool lvglLayout,
                                    const char* filename) :
     WidgetFactory(name, widgetOptions),
     optionDefinitionsReference(optionDefinitionsReference),
@@ -38,6 +38,7 @@ LuaWidgetFactory::LuaWidgetFactory(const char* name, WidgetOption* widgetOptions
     updateFunction(updateFunction),
     refreshFunction(refreshFunction),
     backgroundFunction(backgroundFunction),
+    needsRefreshFunction(needsRefreshFunction),
     translateFunction(translateFunction),
     lvglLayout(lvglLayout),
     path(filename)
@@ -54,6 +55,7 @@ LuaWidgetFactory::~LuaWidgetFactory() {
   luaL_unref(lsWidgets, LUA_REGISTRYINDEX, updateFunction);
   luaL_unref(lsWidgets, LUA_REGISTRYINDEX, refreshFunction);
   luaL_unref(lsWidgets, LUA_REGISTRYINDEX, backgroundFunction);
+  luaL_unref(lsWidgets, LUA_REGISTRYINDEX, needsRefreshFunction);
   luaL_unref(lsWidgets, LUA_REGISTRYINDEX, translateFunction);
 
   if (name) delete name;

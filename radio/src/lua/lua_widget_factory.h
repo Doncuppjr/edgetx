@@ -30,7 +30,7 @@ class LuaWidgetFactory : public WidgetFactory
  public:
   LuaWidgetFactory(const char* name, WidgetOption* widgetOptions, int optionDefinitionsReference,
                    int createFunction, int updateFunction, int refreshFunction,
-                   int backgroundFunction, int translateFunction, bool lvgllayout,
+                   int backgroundFunction, int needsRefreshFunction, int translateFunction, bool lvgllayout,
                    const char* filename);
   ~LuaWidgetFactory();
 
@@ -52,6 +52,7 @@ class LuaWidgetFactory : public WidgetFactory
   int updateFunction;
   int refreshFunction;
   int backgroundFunction;
+  int needsRefreshFunction;
   int translateFunction;
   bool lvglLayout;
   std::string path;

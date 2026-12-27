@@ -19,5 +19,12 @@ else:
  fn,idx={'lv_draw_label.c':('lv_draw_label',20),'lv_draw_sw_letter.c':('lv_draw_sw_letter',22),'lv_draw_sw_rect.c':('lv_draw_sw_rect',24),'lv_draw_img.c':('lv_draw_img',26),'lv_draw_sw_blend.c':('lv_draw_sw_blend_basic',36)}[p.name]
  s,num=re.subn(r'\b'+fn+r'\([^;{}]*\)\s*\{',lambda m:m.group()+' RP_OP('+str(idx)+');',s)
  assert num==1
+ if p.name=='lv_draw_sw_blend.c':
+  edit('    lv_area_move(&blend_area,', """    if(!mask && dsc->opa >= LV_OPA_MAX && dsc->blend_mode == LV_BLEND_MODE_NORMAL) {
+        uint32_t pixels = lv_area_get_size(&blend_area);
+        rp_count(src_buf ? 63 : 62, pixels);
+        if(pixels == 800u * 480u) rp_count(src_buf ? 65 : 64, 1);
+    }
+    lv_area_move(&blend_area,""")
 s=re.sub(r'(#\s*include\s*")([^"]+)"',lambda m:m[1]+str((p.parent/m[2]).resolve())+'"' if (p.parent/m[2]).exists() else m[0],s)
 Path(sys.argv[2]).write_text('#include "render_probe.h"\n'+s)
