@@ -50,6 +50,17 @@ extern "C" void rp_mix(uint32_t t){
 extern "C" void rp_submit(){if(cur){submitted=rp_time();rp_count(29,1);}}
 extern "C" void rp_irq(){if(submitted && state.load()==2){
  unsigned d=rp_time()-submitted;submitted=0;irqn++;irqsum+=d;if(d>irqmax)irqmax=d;}}
+static const uint16_t *previousFrame;
+extern "C" void rp_compare(const uint16_t *buffer){
+ if(!cur || requestedOverdraw!=4)return;
+ if(previousFrame && previousFrame!=buffer){
+   unsigned different=0;
+   for(unsigned i=0;i<LCD_W*LCD_H;++i)different+=buffer[i]!=previousFrame[i];
+   cur->v[66]=LCD_W*LCD_H;
+   cur->v[67]=different;
+ }
+ previousFrame=buffer;
+}
 extern "C" void rp_startloop(){
  if(state.load()==1){
   mc=maxgap=lastmix=busy=irqsum=irqmax=irqn=submitted=0;mingap=0xffffffff;
@@ -58,10 +69,11 @@ extern "C" void rp_startloop(){
   // Switch at a frame boundary on the UI task, never mid-transfer from CLI.
   memset(dmaStats,0,sizeof(dmaStats));
   dmaProbeMode=requestedDmaMode;
-  overdraw=requestedOverdraw;
+  overdraw=requestedOverdraw;previousFrame=nullptr;
   n=0;started=portGET_RUN_TIME_COUNTER_VALUE();state.store(2);
  }
  if(state.load()!=2)return;
+ if(requestedOverdraw==4)overdraw=(n&1)?3:0;
  cur=&samples[n];memset(cur,0,sizeof(*cur));
  beginTime=rp_time();beginCpu=rp_task();cur->v[0]=portGET_RUN_TIME_COUNTER_VALUE()-started;
 }
@@ -80,7 +92,7 @@ static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
  if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix s SW, v verify, c copy, f fill");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
- requestedOverdraw=argv[1][1]=='s'?0:argv[1][1]=='w'?1:argv[1][1]=='t'?2:3;
+ requestedOverdraw=argv[1][1]=='p'?4:argv[1][1]=='s'?0:argv[1][1]=='w'?1:argv[1][1]=='t'?2:3;
  switch (argv[1][1]) {
    case 's': requestedDmaMode=1; break; // software
    case 'v': requestedDmaMode=3; break; // check each DMA output

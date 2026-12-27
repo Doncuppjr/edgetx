@@ -151,11 +151,22 @@ void MainViewSlider::setPos()
   lv_obj_set_pos(sliderIcon->getLvObj(), x, y);
 }
 
+#ifdef LIVE_RENDER_PROBE
+#include "render_probe.h"
+#endif
 void MainViewSlider::checkEvents()
 {
   Window::checkEvents();
 
   int16_t newValue = calibratedAnalogs[potIdx];
+#ifdef LIVE_RENDER_PROBE
+  lv_area_t bounds;
+  lv_obj_get_coords(sliderIcon->getLvObj(), &bounds);
+  if (isVertical && bounds.x1 > LCD_W - 40) {
+    rp_count(68, newValue + 4096);
+    rp_count(69, bounds.y1 + 1);
+  }
+#endif
   if (value != newValue) {
     value = newValue;
     setPos();

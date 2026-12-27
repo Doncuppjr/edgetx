@@ -12,6 +12,7 @@ void rp_endloop(void);
 void rp_invalidate(void);
 void rp_screen(unsigned mode,unsigned frame,int close);
 void rp_widget(const void*,const char*,unsigned,unsigned);
+void rp_compare(const uint16_t *buffer);
 void rp_submit(void);
 void rp_irq(void);
 void rp_mix(uint32_t t);

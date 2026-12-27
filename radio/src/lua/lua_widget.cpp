@@ -328,7 +328,10 @@ void LuaWidget::foreground()
       // Legacy widgets opt in. Only an explicit false skips this request.
       // Damage from another object still invokes redraw_cb normally.
       bool redraw = true;
-      const int ref = luaFactory()->needsRefreshFunction;
+      int ref = luaFactory()->needsRefreshFunction;
+#ifdef LIVE_RENDER_PROBE
+      if (!rp_overdraw(2)) ref = LUA_REFNIL;
+#endif
       if (!fullscreen && !errorMessage && lsWidgets && ref != LUA_REFNIL) {
         auto save = luaScriptManager;
         PROTECT_LUA() {
@@ -350,7 +353,6 @@ void LuaWidget::foreground()
         UNPROTECT_LUA();
       }
 #ifdef LIVE_RENDER_PROBE
-      if (!rp_overdraw(2)) redraw = true;
       rp_count(redraw ? 60 : 61, 1);
 #endif
       if (redraw) invalidate();
