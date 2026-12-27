@@ -15,11 +15,55 @@
   image, then wait for firmware and USB CLI to return. Validate with a
   real CLI command and feature checks. The standalone updater on AiPal
   is `~/tx15-bridge/mk3-codec-bench/flash-mk3-lifecycle.sh`.
-- Bench models use saved USB Serial with VCP CLI. Check the active model
+- Mk3 bench models use saved USB Serial with VCP CLI. Check the active model
   before `set bench apply`, which also disables its throttle warning.
   Keep that setting scoped to the selected bench model. Verify an ordinary
   reboot as well as an unattended UF2 cycle. Use physical recovery only
   after diagnosing the USB or startup failure.
+
+## GX12 unattended USB/BIN updates
+
+Preserve the native USB/BIN loop in every GX12 test build, including debug,
+profiling and release tests. Keep the Mk3 UF2 loop intact. Never send
+`reboot dfu` or `reboot uf2` to the GX12. ROM DFU left this radio offline.
+Keep the installed loader and physical trim-button recovery available.
+
+1. On rtx3090 verify the intended source in `~/tx15-bridge/edgetx-mk3-codec`
+   includes the native changes from `codex/f407-native-bin` at `17521cef`
+   or their equivalent. Use `PCB=X7 PCBREV=GX12 BENCH_NATIVE_BIN=ON CLI=ON
+   USB_SERIAL=ON LUA=ON` for bench images. Keep the bench option default-off
+   for normal distribution. The Release helper is
+   `bash ~/tx15-bridge/lvbench/bin.sh X7:GX12`. Require a fresh
+   `PASS X7:GX12` and verify the embedded revision against the intended commit.
+   A stale CMake stamp or a previous BIN can survive a failed build.
+   Take `~/tx15-bridge/lvbench/binboards/X7:GX12/arm-none-eabi/firmware.bin`,
+   record the full commit and SHA-256, and transfer that exact full BIN and
+   manifest to AiPal. Reject images missing ETXBIN1, bput, binfo, set bench,
+   reboot check or reboot bin support.
+2. On AiPal use `cd ~/tx15-bridge/mk3-codec-bench/gx12`. Verify the manifest
+   and set `BIN` to the full image path and `SHA256` to its published digest.
+   Run `python3 native.py status "$BIN" "$SHA256"`. Check GX12 serial
+   `00000000001B`, loader CRC `45b132c7` and `set bench` reporting
+   `model=MODEL01 usb_serial=1 vcp_cli=1 throttle_warning=0`. Keep the warning
+   change confined to this bench model. Stop on mismatches. The wrapper
+   `run-native.sh` is pinned to GX12-1752.bin. Its update mode reflashes
+   that baseline. Use native.py with the new artifact for future tests.
+3. Run `python3 native.py update "$BIN" "$SHA256"`. The updater skips the
+   first 32 KiB, pads the application to 4096-byte blocks and uses bput to
+   stage `/FIRMWARE/BENCH.UPD`. It automatically runs the read-only
+   `reboot check` CRC pass (result 2, application unchanged) before
+   `reboot bin`. Require USB CLI to return after both resets. Verify result 3,
+   unchanged loader CRC, matching application CRC and target revision,
+   `ls /FIRMWARE` and feature-specific checks. After any loader or USB settings
+   change also run `python3 native.py reboot "$BIN" "$SHA256"` to verify the
+   saved USB default. Leave the latest working build running.
+4. On failure inspect USB enumeration, CLI, CRCs and storage before retrying.
+   Result 1 means preflight failed and 4 indicates incomplete programming.
+   For bootstrap or recovery only, use the matching full GX12 BIN with
+   Write Firmware in the trim loader. If the native loader also needs
+   installation, use Flash Bootloader on that BIN in the running radio's
+   SD browser with stable power. Reverify installed CRCs, ordinary reboot
+   and an unattended cycle. Never overwrite the loader in a routine update.
 
 ## Hardware coverage and review
 
