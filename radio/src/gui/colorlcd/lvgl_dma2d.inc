@@ -112,7 +112,7 @@ static bool dmaOpaque(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
   return ok;
 }
 
-static void dmaBlend(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
+[[maybe_unused]] static void dmaBlend(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
 {
   if (!dmaOpaque(ctx,d)) lv_draw_sw_blend_basic(ctx,d);
 }

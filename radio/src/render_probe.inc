@@ -90,13 +90,12 @@ extern "C" void rp_invalidate(){
 }
 static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
- if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix s SW, v verify, c copy, f fill");return 0;}
+ if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix b original copy, k verify panel, s SW, v verify, c copy, f fill");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
  requestedOverdraw=argv[1][1]=='p'?4:argv[1][1]=='s'?0:argv[1][1]=='w'?1:argv[1][1]=='t'?2:3;
  switch (argv[1][1]) {
    case 'b': requestedDmaMode=6; break;
-   case 'm': requestedDmaMode=7; break;
-   case 'i': requestedDmaMode=8; break;
+   case 'k': requestedDmaMode=7; break;
    case 's': requestedDmaMode=1; break; // software
    case 'v': requestedDmaMode=3; break; // check each DMA output
    case 'f': requestedDmaMode=4; break; // fills alone
