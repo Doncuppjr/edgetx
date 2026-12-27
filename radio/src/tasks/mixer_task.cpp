@@ -1,3 +1,6 @@
+#ifdef MONO_RENDER_PROBE
+#include "mono_probe.h"
+#endif
 #ifdef LIVE_RENDER_PROBE
 #include "render_probe.h"
 #endif
@@ -222,7 +225,13 @@ void mixerTask()
       // so let's do it here.
       WDG_RESET();
 
+#ifdef MONO_RENDER_PROBE
+      auto start = t0;
+#endif
       t0 = timersGetUsTick() - t0;
+#ifdef MONO_RENDER_PROBE
+      mono::mixer(start, t0);
+#endif
       if (t0 > maxMixerDuration)
         maxMixerDuration = t0;
     }

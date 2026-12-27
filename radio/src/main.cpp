@@ -189,6 +189,11 @@ void requestBenchUpdate()
 }
 #endif
 
+#ifdef MONO_RENDER_PROBE
+#include "mono_probe.inc"
+static_assert(LCD_W == 128 && LCD_H == 64, "Expected a 1 KiB monochrome display");
+#endif
+
 void handleUsbConnection()
 {
 #if defined(STM32) && !defined(SIMU)
@@ -563,7 +568,18 @@ void guiMain(event_t evt)
   // WARNING: make sure no code above this line does any change to the LCD
   // display buffer!
   //
+#ifdef MONO_RENDER_PROBE
+  auto* frame = mono::current;
+  auto waitStart = frame ? timersGetUsTick() : 0;
+#endif
   lcdRefreshWait();
+#ifdef MONO_RENDER_PROBE
+  auto drawStart = frame ? timersGetUsTick() : 0;
+  if (frame) {
+    frame->wait = drawStart - waitStart;
+    frame->home = menuHandlers[menuLevel] == menuMainView && !warningText && !popupMenuItemsCount;
+  }
+#endif
 
   if (menuEvent) {
     // we have a popupMenuActive entry or exit event
@@ -601,7 +617,21 @@ void guiMain(event_t evt)
     }
   }
 
-  if (refreshNeeded) lcdRefresh();
+#ifdef MONO_RENDER_PROBE
+  if (frame) frame->draw = timersGetUsTick() - drawStart;
+#endif
+  if (refreshNeeded) {
+#ifdef MONO_RENDER_PROBE
+    auto t = frame ? timersGetUsTick() : 0;
+#endif
+    lcdRefresh();
+#ifdef MONO_RENDER_PROBE
+    if (frame) {
+      frame->lcd = timersGetUsTick() - t;
+      mono::compare(displayBuf);
+    }
+#endif
+  }
 }
 #endif
 
@@ -796,7 +826,13 @@ static void uiMain()
   guiMain(0);
 #endif
 #else
+#ifdef MONO_RENDER_PROBE
+  auto tGui = mono::current ? timersGetUsTick() : 0;
+#endif
   guiMain(evt);
+#ifdef MONO_RENDER_PROBE
+  if (mono::current) mono::current->gui = timersGetUsTick() - tGui;
+#endif
 #endif
   DEBUG_TIMER_STOP(debugTimerGuiMain);
 #endif
@@ -817,7 +853,20 @@ void perMain()
 #ifdef LIVE_RENDER_PROBE
   rp_startloop(); RP_BLOCK(3,systemMain()); RP_BLOCK(5,uiMain()); rp_endloop();
 #else
+#ifdef MONO_RENDER_PROBE
+  mono::begin();
+  if (mono::current) {
+    *mono::current = {};
+    mono::current->begin = timersGetUsTick();
+  }
+#endif
   systemMain();
+#ifdef MONO_RENDER_PROBE
+  if (mono::current) mono::current->system = timersGetUsTick() - mono::current->begin;
+#endif
   uiMain();
+#ifdef MONO_RENDER_PROBE
+  mono::finish();
+#endif
 #endif
 }

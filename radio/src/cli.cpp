@@ -1,3 +1,6 @@
+#ifdef MONO_RENDER_PROBE
+#include "mono_probe.h"
+#endif
 /*
  * Copyright (C) EdgeTX
  *
@@ -1297,6 +1300,29 @@ static bool benchUsb()
   return cliSerialDriver == UsbSerialPort.uart && usbStarted() &&
          getSelectedUsbMode() == USB_SERIAL_MODE;
 }
+#ifdef MONO_RENDER_PROBE
+static int cliMono(const char **argv)
+{
+  using namespace mono;
+  if (!benchUsb() || !argv[1]) return -1;
+  auto s = mono::state.load();
+  if (s != Idle && s != Done) { cliSerialPrint("BUSY"); return 0; }
+  if (!strcmp(argv[1], "start") || !strcmp(argv[1], "diff")) {
+    mono::state.store(argv[1][0] == 'd' ? Compare : Start);
+    cliSerialPrint("ARMED");
+  } else if (s == Done && !strcmp(argv[1], "read")) {
+    const auto& m = mono::mix;
+    cliSerialPrint("M %u %u %u %u %u %u %u %u %u %u", m.samples,m.sum,m.low,m.high,
+                   m.over15,m.over2,m.over3,m.over5,m.work,m.peak);
+    for (auto& f : frames) {
+      cliTxWait(128);
+      cliSerialPrint("F %u %u %u %u %u %u %u %u %u %u", f.begin,f.system,
+                     f.gui,f.wait,f.draw,f.lcd,f.total,f.home,f.changed,f.pages);
+    }
+  } else return -1;
+  return 0;
+}
+#endif
 static int cliBinPut(const char **argv)
 {
   uint32_t pos, n;
@@ -2771,6 +2797,9 @@ const CliCommand cliCommands[] = {
 #if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
   { "reboot", cliReboot, "[wdt|uf2]" },
 #elif defined(BENCH_NATIVE_BIN)
+#ifdef MONO_RENDER_PROBE
+  { "mono", cliMono, "start|diff|read" },
+#endif
   { "bput", cliBinPut, "<offset> <size>" },
   { "binfo", cliBinInfo, "<size>" },
   { "reboot", cliReboot, "[wdt|check CRC|bin CRC]" },
