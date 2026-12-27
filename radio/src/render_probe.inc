@@ -94,6 +94,9 @@ static int cliProbe(const char **argv){
  if(state.load()==3 && argv[1][1]=='r')goto dump;
  requestedOverdraw=argv[1][1]=='p'?4:argv[1][1]=='s'?0:argv[1][1]=='w'?1:argv[1][1]=='t'?2:3;
  switch (argv[1][1]) {
+   case 'b': requestedDmaMode=6; break;
+   case 'm': requestedDmaMode=7; break;
+   case 'i': requestedDmaMode=8; break;
    case 's': requestedDmaMode=1; break; // software
    case 'v': requestedDmaMode=3; break; // check each DMA output
    case 'f': requestedDmaMode=4; break; // fills alone

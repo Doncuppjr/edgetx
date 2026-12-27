@@ -185,6 +185,7 @@ static void init_lvgl_disp_drv()
 #include "lvgl_dma2d.inc"
 #endif
 
+#include "panel_copy.inc"
 void lcdInitDisplayDriver()
 {
   static bool lcdDriverStarted = false;
@@ -213,11 +214,11 @@ void lcdInitDisplayDriver()
 
   // Register the driver and save the created display object
   lv_disp_drv_register(&disp_drv);
-#ifdef ETX_DMA_BLEND
+#if 1
   if (!disp_drv.screen_transp && !disp_drv.set_px_cb &&
       disp_drv.draw_ctx_init == lv_draw_sw_init_ctx) {
     auto sw = reinterpret_cast<lv_draw_sw_ctx_t *>(disp_drv.draw_ctx);
-    if (sw && sw->blend == lv_draw_sw_blend_basic) sw->blend = dmaBlend;
+    if (sw && sw->blend == lv_draw_sw_blend_basic) sw->blend = panelBlend;
   }
 #endif
 
