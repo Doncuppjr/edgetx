@@ -234,7 +234,8 @@ void LuaWidget::redraw_cb(lv_event_t* e)
 
     auto save = luaScriptManager;
     luaScriptManager = widget;
-    widget->refresh(&buf);
+    lv_area_move(&clipping, -obj_coords.x1, -obj_coords.y1);
+    widget->refresh(&buf, &clipping);
     luaScriptManager = save;
   }
 }
@@ -343,9 +344,31 @@ void LuaWidget::foreground()
           lua_rawgeti(lsWidgets, LUA_REGISTRYINDEX, ref);
           lua_rawgeti(lsWidgets, LUA_REGISTRYINDEX, luaScriptContextRef);
           lua_pushboolean(lsWidgets, BLINK_ON_PHASE != 0);
-          if (lua_pcall(lsWidgets, 2, 1, 0) == LUA_OK) {
-            redraw = !lua_isboolean(lsWidgets, -1) || lua_toboolean(lsWidgets, -1);
-            lua_pop(lsWidgets, 1);
+          if (lua_pcall(lsWidgets, 2, 4, 0) == LUA_OK) {
+            redraw = !lua_isboolean(lsWidgets, -4) || lua_toboolean(lsWidgets, -4);
+            // Optional x, y, width, height. Reject invalid rectangles and
+            // fall back to the normal whole-widget invalidation.
+            if (lua_isinteger(lsWidgets, -4) && lua_isinteger(lsWidgets, -3) &&
+                lua_isinteger(lsWidgets, -2) && lua_isinteger(lsWidgets, -1)) {
+              auto x = lua_tointeger(lsWidgets, -4);
+              auto y = lua_tointeger(lsWidgets, -3);
+              auto w = lua_tointeger(lsWidgets, -2);
+              auto h = lua_tointeger(lsWidgets, -1);
+              lv_area_t a;
+              lv_obj_get_coords(lvobj, &a);
+              if (x >= 0 && x < lv_area_get_width(&a) &&
+                  y >= 0 && y < lv_area_get_height(&a) &&
+                  w > 0 && w <= lv_area_get_width(&a) - x &&
+                  h > 0 && h <= lv_area_get_height(&a) - y) {
+                a.x1 += x;
+                a.y1 += y;
+                a.x2 = a.x1 + w - 1;
+                a.y2 = a.y1 + h - 1;
+                lv_obj_invalidate_area(lvobj, &a);
+                redraw = false;
+              }
+            }
+            lua_pop(lsWidgets, 4);
           } else {
             setErrorMessage("needsRefresh()");
           }
@@ -517,7 +540,7 @@ void LuaWidget::luaShowError()
 
 const char* LuaWidget::getErrorMessage() const { return errorMessage; }
 
-void LuaWidget::refresh(BitmapBuffer* dc)
+void LuaWidget::refresh(BitmapBuffer* dc, const lv_area_t* clip)
 {
   if (lsWidgets == 0 || luaFactory()->refreshFunction == LUA_REFNIL) return;
 
@@ -569,7 +592,16 @@ void LuaWidget::refresh(BitmapBuffer* dc)
   bool lla = luaLcdAllowed;
   luaLcdAllowed = true;
 
-  if (lua_pcall(lsWidgets, 3, 0, 0) != 0) {
+  int nargs = 3;
+  if (clip && luaFactory()->needsRefreshFunction != LUA_REFNIL) {
+    // Inclusive widget-local bounds let custom painters skip unrelated rows.
+    lua_pushinteger(lsWidgets, clip->x1);
+    lua_pushinteger(lsWidgets, clip->y1);
+    lua_pushinteger(lsWidgets, clip->x2);
+    lua_pushinteger(lsWidgets, clip->y2);
+    nargs += 4;
+  }
+  if (lua_pcall(lsWidgets, nargs, 0, 0) != 0) {
     setErrorMessage("refresh()");
   }
   // Remove LCD

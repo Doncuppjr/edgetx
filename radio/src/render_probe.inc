@@ -120,7 +120,9 @@ extern "C" void rp_submit(){if(cur){submitted=rp_time();rp_count(29,1);}}
 extern "C" void rp_irq(){if(submitted && state.load()==2){
  unsigned d=rp_time()-submitted;submitted=0;irqn++;irqsum+=d;if(d>irqmax)irqmax=d;}}
 static const uint16_t *previousFrame;
+static std::atomic<const uint16_t *> displayed{nullptr};
 extern "C" void rp_compare(const uint16_t *buffer){
+ displayed.store(buffer);
  if(!cur || requestedOverdraw!=4)return;
  if(previousFrame && previousFrame!=buffer){
    unsigned different=0;
@@ -160,9 +162,31 @@ extern "C" void rp_invalidate(){
  rp_screen(mode,n,0);if(mode==1||mode==4||mode==6||mode==8)lv_obj_invalidate(lv_scr_act());
  if(mode==2){lv_area_t a={0,200,799,239};_lv_inv_area(lv_disp_get_default(),&a);}
 }
+// Read the most recently submitted RGB565 scanline outside timed runs.
+static int probeRow(const char *arg)
+{
+  const auto frame = displayed.load();
+  if (!frame || !arg || !*arg) return 0;
+  char *end;
+  unsigned long y = strtoul(arg, &end, 10);
+  if (*end || y >= LCD_H) return 0;
+  const auto row = frame + y * LCD_W;
+  unsigned runs = 0;
+  for (unsigned x = 0; x < LCD_W;) {
+    unsigned start = x;
+    uint16_t color = row[x++];
+    while (x < LCD_W && row[x] == color) ++x;
+    cliSerialPrintf("%04x%04x", x - start, unsigned(color));
+    if (++runs % 32 == 0) vTaskDelay(2);
+  }
+  cliSerialCrlf();
+  return 0;
+}
+
 static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
- if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix x exclusive, u staged without tile reuse, b original copy, k verify panel, s SW, v verify, c copy, f fill");return 0;}
+ if (argv[1] && !strcmp(argv[1],"row")) return probeRow(argv[2]);
+ if(!argv[1]||argv[1][0]<'0' ||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix x exclusive, u staged without tile reuse, b original copy, k verify panel, s SW, v verify, c copy, f fill");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
  requestedOverdraw=argv[1][1]=='p'?4:argv[1][1]=='s'?0:argv[1][1]=='w'?1:argv[1][1]=='t'?2:3;
  switch (argv[1][1]) {

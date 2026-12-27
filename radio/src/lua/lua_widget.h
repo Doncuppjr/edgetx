@@ -161,7 +161,7 @@ class LuaWidget : public Widget, public LuaScriptManager
   bool updateTable(const char* idx, int val);
 
   // Calls LUA widget 'refresh' method
-  void refresh(BitmapBuffer* dc);
+  void refresh(BitmapBuffer* dc, const lv_area_t* clip = nullptr);
 
   static void redraw_cb(lv_event_t *e);
 };
