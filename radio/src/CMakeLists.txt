@@ -687,6 +687,12 @@ endif()
 
 add_executable(firmware ${SRC})
 include(render_probe.cmake)
+set(F4_TILE_ARCHIVE "" CACHE FILEPATH "Optional headless RGB565 LVGL benchmark archive")
+if(F4_TILE_ARCHIVE AND MONO_RENDER_PROBE AND BENCH_NATIVE_BIN AND CLI AND
+   CPU_TYPE_FULL STREQUAL "STM32F407xG" AND LCD_DRIVER STREQUAL "lcd_driver_spi.cpp" AND NOT SIMU)
+  target_compile_definitions(firmware PRIVATE F4_TILES)
+  target_link_libraries(firmware PRIVATE "${F4_TILE_ARCHIVE}")
+endif()
 option(LVGL_DMA2D "Accelerate opaque LVGL RGB565 transfers" OFF)
 get_target_property(board_sources board SOURCES)
 if(LVGL_DMA2D AND NOT NATIVE_BUILD AND board_sources MATCHES "/dma2d[.]cpp")

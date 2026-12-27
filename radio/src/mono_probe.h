@@ -7,7 +7,11 @@
 // counters while Running. CLI reads completed windows outside the timed path.
 namespace mono {
 constexpr unsigned count = 128;
-enum State { Idle, Start, Compare, Running, Done };
+enum State { Idle, Start, Compare, Tiles, Running, Done };
+#ifdef F4_TILES
+extern bool tiles;
+extern uint32_t results[count][4];
+#endif
 struct Frame {
   uint32_t begin, system, gui, wait, draw, lcd, total, home, changed, pages, sent;
 };

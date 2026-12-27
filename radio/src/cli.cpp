@@ -1307,6 +1307,13 @@ static int cliMono(const char **argv)
   if (!benchUsb() || !argv[1]) return -1;
   auto s = mono::state.load();
   if (s != Idle && s != Done) { cliSerialPrint("BUSY"); return 0; }
+#ifdef F4_TILES
+  if (!strcmp(argv[1], "tiles")) {
+    mono::state.store(Tiles);
+    cliSerialPrint("ARMED");
+    return 0;
+  }
+#endif
   if (!strcmp(argv[1], "start") || !strcmp(argv[1], "diff")) {
     mono::state.store(argv[1][0] == 'd' ? Compare : Start);
     cliSerialPrint("ARMED");
@@ -1316,6 +1323,13 @@ static int cliMono(const char **argv)
                    m.over15,m.over2,m.over3,m.over5,m.work,m.peak);
     for (auto& f : frames) {
       cliTxWait(128);
+#ifdef F4_TILES
+      if (tiles) {
+        auto r = results[&f - frames];
+        cliSerialPrint("T %u %u %u %u %u %u %u", f.begin,f.total,f.home,r[0],r[1],r[2],r[3]);
+        continue;
+      }
+#endif
       cliSerialPrint("F %u %u %u %u %u %u %u %u %u %u %u", f.begin,f.system,
                      f.gui,f.wait,f.draw,f.lcd,f.total,f.home,f.changed,f.pages,f.sent);
     }

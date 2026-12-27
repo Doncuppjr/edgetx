@@ -5,12 +5,21 @@ std::atomic<State> state{Idle};
 Frame frames[count] __DMA;
 Frame* current;
 Mix mix;
+#ifdef F4_TILES
+extern "C" uint32_t tile_us() { return timersGetUsTick(); }
+extern "C" void tile_measure(unsigned, uint32_t*);
+bool tiles;
+uint32_t results[count][4] __DMA;
+#endif
 static bool diff;
 static uint8_t previous[1024] __DMA;
 void begin()
 {
   auto request = state.load();
-  if (request != Start && request != Compare) return;
+  if (request != Start && request != Compare && request != Tiles) return;
+#ifdef F4_TILES
+  tiles = request == Tiles;
+#endif
   diff = request == Compare;
   current = frames;
   mix = {};
@@ -20,6 +29,12 @@ void begin()
 void finish()
 {
   if (!current) return;
+#ifdef F4_TILES
+  if (tiles) {
+    unsigned index = current - frames;
+    tile_measure(index, results[index]);
+  }
+#endif
   current->total = timersGetUsTick() - current->begin;
   if (++current == frames + count) {
     current = nullptr;
