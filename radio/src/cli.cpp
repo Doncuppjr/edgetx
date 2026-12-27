@@ -1316,8 +1316,8 @@ static int cliMono(const char **argv)
                    m.over15,m.over2,m.over3,m.over5,m.work,m.peak);
     for (auto& f : frames) {
       cliTxWait(128);
-      cliSerialPrint("F %u %u %u %u %u %u %u %u %u %u", f.begin,f.system,
-                     f.gui,f.wait,f.draw,f.lcd,f.total,f.home,f.changed,f.pages);
+      cliSerialPrint("F %u %u %u %u %u %u %u %u %u %u %u", f.begin,f.system,
+                     f.gui,f.wait,f.draw,f.lcd,f.total,f.home,f.changed,f.pages,f.sent);
     }
   } else return -1;
   return 0;

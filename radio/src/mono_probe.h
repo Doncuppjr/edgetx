@@ -9,7 +9,7 @@ namespace mono {
 constexpr unsigned count = 128;
 enum State { Idle, Start, Compare, Running, Done };
 struct Frame {
-  uint32_t begin, system, gui, wait, draw, lcd, total, home, changed, pages;
+  uint32_t begin, system, gui, wait, draw, lcd, total, home, changed, pages, sent;
 };
 struct Mix {
   uint32_t last, samples, sum, low, high, over15, over2, over3, over5, work, peak;

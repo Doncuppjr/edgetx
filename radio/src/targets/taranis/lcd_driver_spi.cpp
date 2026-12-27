@@ -54,6 +54,17 @@
 #define LCD_RST_HIGH()  gpio_set(LCD_RST_GPIO)
 #define LCD_RST_LOW()   gpio_clear(LCD_RST_GPIO)
 
+#if defined(MONO_RENDER_PROBE) && !defined(BOOT)
+#include "mono_probe.h"
+#endif
+
+// The SSD1309 path explicitly addresses both page and column on each write.
+#if defined(SSD1309_LCD) && LCD_W == 128 && !defined(BOOT)
+#define LCD_CACHE_PAGES
+static uint8_t lcdPages[8][LCD_W] __DMA;
+static bool lcdPagesValid = false;
+#endif
+
 bool lcdInitFinished = false;
 void lcdInitFinish();
 
@@ -74,6 +85,9 @@ void lcdWriteCommand(uint8_t byte)
 
 void lcdHardwareInit()
 {
+#if defined(LCD_CACHE_PAGES)
+  lcdPagesValid = false;
+#endif
   stm32_spi_enable_clock(LCD_SPI);
   gpio_init_af(LCD_MOSI_GPIO, LCD_GPIO_AF, GPIO_PIN_SPEED_HIGH);
   gpio_init_af(LCD_CLK_GPIO, LCD_GPIO_AF, GPIO_PIN_SPEED_HIGH);
@@ -299,6 +313,12 @@ void lcdRefresh(bool wait)
   lcdWriteCommand(LCD_W_OFFSET);
 #endif
   for (uint8_t y=0; y < 8; y++, p+=LCD_W) {
+    auto data = p;
+#if defined(LCD_CACHE_PAGES)
+    if (lcdPagesValid && memcmp(lcdPages[y], p, LCD_W) == 0) continue;
+    data = lcdPages[y];
+    memcpy(data, p, LCD_W);
+#endif
 #if defined(SSD1309_LCD)
     lcdPageSet(y);
     lcdColumnSet(0);
@@ -316,7 +336,7 @@ void lcdRefresh(bool wait)
     lcd_busy = true;
     LCD_DMA_Stream->CR &= ~DMA_SxCR_EN; // Disable DMA
     LCD_DMA->HIFCR = LCD_DMA_FLAGS; // Write ones to clear bits
-    LCD_DMA_Stream->M0AR = (uint32_t)p;
+    LCD_DMA_Stream->M0AR = (uint32_t)data;
     LCD_DMA_Stream->CR |= DMA_SxCR_EN | DMA_SxCR_TCIE; // Enable DMA & TC interrupts
     LCD_SPI->CR2 |= SPI_CR2_TXDMAEN;
 
@@ -324,7 +344,13 @@ void lcdRefresh(bool wait)
 
     LCD_NCS_HIGH();
     LCD_A0_HIGH();
+#if defined(MONO_RENDER_PROBE) && !defined(BOOT)
+    if (mono::current) ++mono::current->sent;
+#endif
   }
+#if defined(LCD_CACHE_PAGES)
+  lcdPagesValid = true;
+#endif
 #else
   // Wait if previous DMA transfer still active
   WAIT_FOR_DMA_END();
@@ -368,6 +394,9 @@ extern "C" void LCD_DMA_Stream_IRQHandler()
 */
 void lcdOff()
 {
+#if defined(LCD_CACHE_PAGES)
+  lcdPagesValid = false;
+#endif
   WAIT_FOR_DMA_END();
 
   /*
@@ -385,6 +414,9 @@ void lcdOff()
 
 void lcdReset()
 {
+#if defined(LCD_CACHE_PAGES)
+  lcdPagesValid = false;
+#endif
   LCD_NCS_HIGH();
   LCD_RST_LOW();
 #if LCD_W == 128
@@ -424,6 +456,9 @@ void lcdInit()
 
 void lcdInitFinish()
 {
+#if defined(LCD_CACHE_PAGES)
+  lcdPagesValid = false;
+#endif
   lcdInitFinished = true;
 
   /*
