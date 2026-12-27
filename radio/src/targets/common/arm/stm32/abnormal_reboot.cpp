@@ -118,6 +118,7 @@ void abnormalRebootResetCmd()
 }
 
 #if defined(BENCH_ROM_DFU) && !defined(BOOT)
+#include "board.h"
 // The stock loader jumps to the application on soft resets. Consume once,
 // before starting the scheduler or any USB or RF peripherals.
 void benchCheckRomDfu()
@@ -129,6 +130,10 @@ void benchCheckRomDfu()
   RTC->BKP5R = 0;
   __DSB();
   if (RTC->BKP5R || !LL_RCC_IsActiveFlag_SFTRST()) return;
+  // boardInit normally asserts the soft power latch on a warm reset.
+  // Keep the radio powered for the whole ROM session, with RF off.
+  pwrInit();
+  pwrOn();
   __disable_irq();
   IWDG->KR = 0x5555;
   IWDG->PR = 6;
@@ -142,9 +147,16 @@ void benchCheckRomDfu()
   }
   SET_BIT(RCC->CR, RCC_CR_HSION);
   while (!(RCC->CR & RCC_CR_HSIRDY)) {}
-  RCC->CFGR = 0;
+  CLEAR_BIT(RCC->CFGR, RCC_CFGR_SW);
   while (RCC->CFGR & RCC_CFGR_SWS) {}
-  CLEAR_BIT(RCC->CR, RCC_CR_PLLON | RCC_CR_HSEON | RCC_CR_CSSON);
+  RCC->CFGR = 0;
+  CLEAR_BIT(RCC->CR, RCC_CR_PLLON | RCC_CR_PLLI2SON | RCC_CR_CSSON);
+  while (RCC->CR & (RCC_CR_PLLRDY | RCC_CR_PLLI2SRDY)) {}
+  CLEAR_BIT(RCC->CR, RCC_CR_HSEON);
+  while (RCC->CR & RCC_CR_HSERDY) {}
+  RCC->PLLCFGR = 0x24003010u;  // F407 reset value
+  RCC->CIR = 0x00ff0000u;
+  SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk | SCB_ICSR_PENDSVCLR_Msk;
   SET_BIT(RCC->APB2ENR, RCC_APB2ENR_SYSCFGEN); (void)RCC->APB2ENR;
   SYSCFG->MEMRMP = 1;
   SCB->VTOR = 0x1fff0000;
