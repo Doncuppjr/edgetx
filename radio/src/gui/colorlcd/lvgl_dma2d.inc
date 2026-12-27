@@ -4,7 +4,7 @@
 #include "stm32_hal_ll.h"
 #ifdef LIVE_RENDER_PROBE
 #include "render_probe.h"
-extern unsigned dmaProbeMode, dmaPace;
+extern unsigned dmaProbeMode, dmaPace, dmaStrip;
 extern uint32_t dmaStats[6];
 #endif
 
@@ -65,7 +65,11 @@ static bool dmaOpaque(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
   } else {
     DMA2D->OCOLR = d->color.full;
   }
-  const unsigned rows = 2048 / w;
+  unsigned limit = 2048;
+#ifdef LIVE_RENDER_PROBE
+  if (dmaProbeMode) limit = dmaStrip;
+#endif
+  const unsigned rows = limit / w;
   bool ok = true;
   unsigned starts = 0;
   for (unsigned y=0; y<h; y+=rows) {

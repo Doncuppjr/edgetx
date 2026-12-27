@@ -1,6 +1,6 @@
 #include "render_probe.h"
 #include <atomic>
-unsigned dmaProbeMode, dmaPace;
+unsigned dmaProbeMode, dmaPace, dmaStrip;
 uint32_t dmaStats[6];
 namespace renderprobe {
 constexpr unsigned N=300,F=60;
@@ -74,6 +74,7 @@ static int cliProbe(const char **argv){
  if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
  memset(dmaStats,0,sizeof(dmaStats));
+ dmaStrip=argv[1][1]=='a'?4096:argv[1][1]=='b'?8192:argv[1][1]=='c'?16384:argv[1][1]=='f'?32768:2048;
  dmaPace=argv[1][1]=='z'?0:argv[1][1]=='h'?16:argv[1][1]=='l'?4:argv[1][1]=='x'?32:8;
  dmaProbeMode=argv[1][1]=='s'?1:argv[1][1]=='v'?3:2;
  mode=argv[1][0]-'0'; state.store(1);
