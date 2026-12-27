@@ -225,11 +225,13 @@ void lcdInitDisplayDriver()
     if (sw && sw->blend == lv_draw_sw_blend_basic) {
 #ifdef ETX_PANEL_COPY
       sw->blend = panelBlend;
+#if !defined(DEBUG_RAM) && !LV_USE_FONT_SUBPX
       if (disp_drv.direct_mode && !disp_drv.sw_rotate && !disp_drv.rotated &&
           disp_drv.draw_ctx->buffer_copy == lv_draw_sw_buffer_copy) {
         disp_drv.draw_ctx->buffer_copy = panelSync;
         trackDisplay = true;
       }
+#endif
 #else
       sw->blend = dmaBlend;
 #endif

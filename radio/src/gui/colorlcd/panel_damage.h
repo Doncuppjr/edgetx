@@ -6,7 +6,7 @@ void panelResetDamage();
 void panelWallpaper(const void *data);
 void panelDamage(void *buf, const lv_area_t *area);
 #else
-void panelResetDamage();
+inline void panelResetDamage() {}
 inline void panelWallpaper(const void *) {}
 inline void panelDamage(void *, const lv_area_t *) {}
 #endif

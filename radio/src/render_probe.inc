@@ -70,7 +70,8 @@ extern "C" void rp_startloop(){
   // Switch at a frame boundary on the UI task, never mid-transfer from CLI.
   memset(dmaStats,0,sizeof(dmaStats));
   dmaProbeMode=requestedDmaMode;
-  panelResetDamage();overdraw=requestedOverdraw;previousFrame=nullptr;
+  if (dmaProbeMode != 7) panelResetDamage();
+  overdraw=requestedOverdraw;previousFrame=nullptr;
   n=0;started=portGET_RUN_TIME_COUNTER_VALUE();state.store(2);
  }
  if(state.load()!=2)return;
@@ -82,7 +83,7 @@ extern "C" void rp_endloop(){
  if(!cur)return;
  cur->v[1]=rp_time()-beginTime;cur->v[2]=rp_task()-beginCpu;
  cur=nullptr;
- if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);dmaProbeMode=0;overdraw=3;state.store(3);}
+ if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);if (dmaProbeMode == 8) panelResetDamage();dmaProbeMode=0;overdraw=3;state.store(3);}
 }
 extern "C" void rp_invalidate(){
  if(!cur)return;
@@ -91,7 +92,7 @@ extern "C" void rp_invalidate(){
 }
 static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
- if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix b original copy, k verify panel, s SW, v verify, c copy, f fill");return 0;}
+ if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix u staged without tile reuse, b original copy, k verify panel, s SW, v verify, c copy, f fill");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
  requestedOverdraw=argv[1][1]=='p'?4:argv[1][1]=='s'?0:argv[1][1]=='w'?1:argv[1][1]=='t'?2:3;
  switch (argv[1][1]) {
