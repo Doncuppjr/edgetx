@@ -49,6 +49,9 @@
 #include "tasks/mixer_task.h"
 
 #include "cli.h"
+#if defined(BENCH_ROM_DFU)
+#include "stamp.h"
+#endif
 #if defined(ANCHOR_LC3_BENCH)
 #include <atomic>
 #endif
@@ -1277,27 +1280,36 @@ int cliMemoryInfo(const char ** argv)
 }
 #endif
 
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
-void requestBenchUf2();
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_ROM_DFU)) && !defined(SIMU)
+void requestBenchUpdate();
 
 void cliReportBenchFlashSaveFailure()
 {
-  cliSerialPrint("UF2 cancelled: pending settings could not be saved");
+  cliSerialPrint("Update cancelled: pending settings could not be saved");
 }
 #endif
 
 int cliReboot(const char ** argv)
 {
 #if !defined(SIMU)
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_ROM_DFU)) && !defined(SIMU)
+#if defined(BENCH_ROM_DFU)
+  if (argv[1] && !strcmp(argv[1], "dfu")) {
+#else
   if (argv[1] && !strcmp(argv[1], "uf2")) {
+#endif
     if (argv[2] || cliSerialDriver != UsbSerialPort.uart ||
         !usbStarted() || getSelectedUsbMode() != USB_SERIAL_MODE) return -1;
+#if defined(BENCH_ROM_DFU)
+    cliSerialPrint("Rebooting into ROM DFU");
+#else
     cliSerialPrint("Rebooting into UF2");
-    requestBenchUf2();
+#endif
+    requestBenchUpdate();
     return 0;
   }
 #endif
+  if (argv[1] && strcmp(argv[1], "wdt")) return -1;
   if (argv[1] && !strcmp(argv[1], "wdt")) {
     // do a user requested watchdog test by pausing mixer thread
     pulsesStop();
@@ -1326,6 +1338,16 @@ const MemArea memAreas[] = {
 
 int cliSet(const char **argv)
 {
+#if defined(BENCH_ROM_DFU)
+  if (argv[1] && !strcmp(argv[1], "bench")) {
+    if (cliSerialDriver != UsbSerialPort.uart || !usbStarted() ||
+        getSelectedUsbMode() != USB_SERIAL_MODE || argv[2]) return -1;
+    cliSerialPrint("ROMDFU1 board=" FLAVOUR " rev=" GIT_STR " model=%s usb_serial=%d vcp_cli=%d throttle_warning=%d",
+                   g_model.header.name, g_eeGeneral.USBMode == USB_SERIAL_MODE,
+                   serialGetMode(SP_VCP) == UART_MODE_CLI, !g_model.disableThrottleWarning);
+    return 0;
+  }
+#endif
   if (!argv[1]) return -1;
 #if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
   if (!strcmp(argv[1], "bench")) {
@@ -2678,6 +2700,8 @@ const CliCommand cliCommands[] = {
 #endif
 #if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
   { "reboot", cliReboot, "[wdt|uf2]" },
+#elif defined(BENCH_ROM_DFU)
+  { "reboot", cliReboot, "[wdt|dfu]" },
 #else
   { "reboot", cliReboot, "[wdt]" },
 #endif

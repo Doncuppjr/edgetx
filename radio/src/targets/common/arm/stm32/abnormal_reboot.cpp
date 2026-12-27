@@ -116,3 +116,41 @@ void abnormalRebootResetCmd()
 {
   _reboot_cmd = 0;
 }
+
+#if defined(BENCH_ROM_DFU) && !defined(BOOT)
+// The stock loader jumps to the application on soft resets. Consume once,
+// before starting the scheduler or any USB or RF peripherals.
+void benchCheckRomDfu()
+{
+  SET_BIT(RCC->APB1ENR, RCC_APB1ENR_PWREN); (void)RCC->APB1ENR;
+  if (RTC->BKP5R != 0x31465544u) return;
+  SET_BIT(PWR->CR, PWR_CR_DBP);
+  (void)PWR->CR;
+  RTC->BKP5R = 0;
+  __DSB();
+  if (RTC->BKP5R || !LL_RCC_IsActiveFlag_SFTRST()) return;
+  __disable_irq();
+  IWDG->KR = 0x5555;
+  IWDG->PR = 6;
+  IWDG->RLR = 4095;
+  while (IWDG->SR) {}
+  IWDG->KR = 0xaaaa;
+  SysTick->CTRL = 0;
+  for (unsigned i = 0; i < 8; ++i) {
+    NVIC->ICER[i] = 0xffffffff;
+    NVIC->ICPR[i] = 0xffffffff;
+  }
+  SET_BIT(RCC->CR, RCC_CR_HSION);
+  while (!(RCC->CR & RCC_CR_HSIRDY)) {}
+  RCC->CFGR = 0;
+  while (RCC->CFGR & RCC_CFGR_SWS) {}
+  CLEAR_BIT(RCC->CR, RCC_CR_PLLON | RCC_CR_HSEON | RCC_CR_CSSON);
+  SET_BIT(RCC->APB2ENR, RCC_APB2ENR_SYSCFGEN); (void)RCC->APB2ENR;
+  SYSCFG->MEMRMP = 1;
+  SCB->VTOR = 0x1fff0000;
+  __DSB();
+  __ISB();
+  asm volatile("ldr r0, =0x1fff0000\n ldr r1, [r0, #4]\n ldr r0, [r0]\n msr msp, r0\n cpsie i\n bx r1" ::: "r0","r1","memory");
+  __builtin_unreachable();
+}
+#endif

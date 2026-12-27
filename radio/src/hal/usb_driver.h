@@ -49,7 +49,7 @@ int  usbPlugged();
 void usbInit();
 void usbStart();
 void usbStop();
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_ROM_DFU))
 void usbDisconnectForReset();
 #endif
 bool usbStarted();

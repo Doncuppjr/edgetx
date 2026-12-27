@@ -461,6 +461,11 @@ elseif ((CPU_TYPE_FULL STREQUAL STM32F407xE) OR (CPU_TYPE_FULL STREQUAL STM32F40
   if (CPU_TYPE_FULL STREQUAL STM32F407xG)
     set(TARGET_FLASH_SIZE 1M)
     add_definitions(-DSTM32F407xG)
+    # Internal 1 MiB flash, USB FS and enough room for CLI plus the bench image.
+    option(BENCH_ROM_DFU "Enable USB CLI handoff to F407 ROM DFU" OFF)
+    if(BENCH_ROM_DFU AND CLI AND NOT SIMU)
+      add_definitions(-DBENCH_ROM_DFU)
+    endif()
   else()
     set(USBJ_EX OFF)
   endif()

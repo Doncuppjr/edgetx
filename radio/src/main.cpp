@@ -49,7 +49,7 @@
 #include "cli.h"
 #endif
 
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_ROM_DFU)) && defined(CLI) && !defined(SIMU)
 #include <atomic>
 #include "os/sleep.h"
 #include "timers_driver.h"
@@ -177,12 +177,12 @@ class UsbSDConnected : public Window
 static UsbSDConnected* usbConnectedWindow = nullptr;
 #endif
 
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
-static std::atomic<bool> benchUf2Requested{false};
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_ROM_DFU)) && defined(CLI) && !defined(SIMU)
+static std::atomic<bool> benchUpdateRequested{false};
 
-void requestBenchUf2()
+void requestBenchUpdate()
 {
-  benchUf2Requested.store(true);
+  benchUpdateRequested.store(true);
 }
 #endif
 
@@ -632,8 +632,8 @@ static bool inUsbMassStorage()
 
 static void systemMain()
 {
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
-  if (benchUf2Requested.exchange(false)) {
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_ROM_DFU)) && defined(CLI) && !defined(SIMU)
+  if (benchUpdateRequested.exchange(false)) {
     watchdogSuspend(2000);
     logsShutdown();
     logsClose();
@@ -650,7 +650,15 @@ static void systemMain()
 
     pulsesStop();
     sdDone();
+#if defined(BENCH_ROM_DFU)
+    SET_BIT(RCC->APB1ENR, RCC_APB1ENR_PWREN); (void)RCC->APB1ENR;
+    SET_BIT(PWR->CR, PWR_CR_DBP);
+    (void)PWR->CR;
+    RTC->BKP5R = 0x31465544u;
+    __DSB();
+#else
     abnormalRebootSetCmd(REBOOT_CMD_BENCH_UF2);
+#endif
     usbDisconnectForReset();
     sleep_ms(100);
     WDG_RESET();
