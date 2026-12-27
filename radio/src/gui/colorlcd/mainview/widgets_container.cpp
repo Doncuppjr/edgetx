@@ -89,18 +89,20 @@ void WidgetsContainer::refreshWidgets(bool inForeground)
     for (int i = 0; i < zoneCount; i++) {
       if (widgets[i] && !widgets[i]->deleted()) {
         if ((inForeground && widgets[i]->isOnScreen()) || widgets[i]->isFullscreen())
-        
 #ifdef LIVE_RENDER_PROBE
-  RP_BLOCK(51,widgets[i]->foreground());
+        {
+          auto t = rp_task();
+          RP_BLOCK(51,widgets[i]->foreground());
+          rp_widget(widgets[i], widgets[i]->getFactory()->getName(), i, rp_task()-t);
+        }
 #else
-  widgets[i]->foreground();
+          widgets[i]->foreground();
 #endif
         else
-        
 #ifdef LIVE_RENDER_PROBE
-  RP_BLOCK(53,widgets[i]->background());
+          RP_BLOCK(53,widgets[i]->background());
 #else
-  widgets[i]->background();
+          widgets[i]->background();
 #endif
       }
     }

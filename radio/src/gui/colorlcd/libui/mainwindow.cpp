@@ -66,20 +66,18 @@ void MainWindow::run(bool trash)
 #endif
 
   if (widgetRefreshEnable)
-  
 #ifdef LIVE_RENDER_PROBE
-  RP_BLOCK(39,ViewMain::refreshWidgets());
+    RP_BLOCK(39,ViewMain::refreshWidgets());
 #else
-  ViewMain::refreshWidgets();
+    ViewMain::refreshWidgets();
 #endif
 
   auto opaque = Window::firstOpaque();
   if (opaque) {
-  
 #ifdef LIVE_RENDER_PROBE
-  RP_BLOCK(41,opaque->checkEvents());
+    RP_BLOCK(41,opaque->checkEvents());
 #else
-  opaque->checkEvents();
+    opaque->checkEvents();
 #endif
   }
 

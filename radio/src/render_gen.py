@@ -21,4 +21,3 @@ else:
  assert num==1
 s=re.sub(r'(#\s*include\s*")([^"]+)"',lambda m:m[1]+str((p.parent/m[2]).resolve())+'"' if (p.parent/m[2]).exists() else m[0],s)
 Path(sys.argv[2]).write_text('#include "render_probe.h"\n'+s)
-

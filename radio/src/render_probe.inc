@@ -8,12 +8,33 @@ static std::atomic<int> state{0};
 static unsigned n,mode;static uint32_t started,beginCpu,beginTime;
 static volatile uint32_t lastmix,mc,maxgap,mingap,busy,gaps[10],submitted,irqsum,irqmax,irqn;
 static Sample *cur;
+struct WidgetStat {
+ const void *key;
+ char name[32];
+ unsigned zone, calls, total, peak;
+};
+static WidgetStat stats[24];
 }
 using namespace renderprobe;
 extern "C" uint32_t rp_time(){return DWT->CYCCNT;}
 extern "C" uint32_t rp_task(){return ulTaskGetRunTimeCounter(xTaskGetCurrentTaskHandle());}
 extern "C" int rp_detail(){return cur && mode!=3 && mode!=4;}
 extern "C" void rp_count(unsigned i,unsigned x){if(cur)cur->v[i]+=x;}
+extern "C" void rp_widget(const void *key,const char *name,unsigned zone,unsigned elapsed){
+ if(!cur)return;
+ for(auto &w:stats){
+  if(!w.key){
+   w.key=key;
+   strncpy(w.name,name,sizeof(w.name)-1);
+   w.zone=zone;
+  }
+  if(w.key==key){
+   w.calls++; w.total+=elapsed;
+   if(w.peak<elapsed)w.peak=elapsed;
+   return;
+  }
+ }
+}
 extern "C" void rp_mix(uint32_t t){
  if(state.load()!=2)return;
  if(lastmix){unsigned d=t-lastmix;mc++;if(d>maxgap)maxgap=d;if(d<mingap)mingap=d;
@@ -28,6 +49,7 @@ extern "C" void rp_startloop(){
  if(state.load()==1){
   mc=maxgap=lastmix=busy=irqsum=irqmax=irqn=submitted=0;mingap=0xffffffff;
   for(auto &g:gaps)g=0;
+  memset(stats,0,sizeof(stats));
   n=0;started=portGET_RUN_TIME_COUNTER_VALUE();state.store(2);
  }
  if(state.load()!=2)return;
@@ -56,6 +78,10 @@ dump:
  cliSerialPrint("RP %u %u %lu %lu %lu %lu %lu",mode,n,(unsigned long)SystemCoreClock,(unsigned long)mc,(unsigned long)mingap,(unsigned long)maxgap,(unsigned long)busy);
  cliSerialPrint("IRQ %lu %lu %lu",(unsigned long)irqn,(unsigned long)irqsum,(unsigned long)irqmax);
  for(int j=0;j<10;j++)cliSerialPrint("G %d %lu",j,(unsigned long)gaps[j]);
+ for(auto &w:stats)if(w.key){
+  vTaskDelay(5);
+  cliSerialPrint("W %u %u %u %u %s",w.zone,w.calls,w.total,w.peak,w.name);
+ }
  for(unsigned i=0;i<n;i++){
   for(unsigned j=0;j<F;j+=10){
    cliSerialPrintf("D %u %u",i,j);
