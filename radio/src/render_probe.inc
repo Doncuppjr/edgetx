@@ -1,5 +1,7 @@
 #include "render_probe.h"
 #include <atomic>
+unsigned dmaProbeMode;
+uint32_t dmaStats[6];
 namespace renderprobe {
 constexpr unsigned N=300,F=60;
 struct Sample{uint32_t v[F];};
@@ -60,7 +62,7 @@ extern "C" void rp_endloop(){
  if(!cur)return;
  cur->v[1]=rp_time()-beginTime;cur->v[2]=rp_task()-beginCpu;
  cur=nullptr;
- if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);state.store(3);}
+ if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);dmaProbeMode=0;state.store(3);}
 }
 extern "C" void rp_invalidate(){
  if(!cur)return;
@@ -71,11 +73,14 @@ static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
  if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
+ memset(dmaStats,0,sizeof(dmaStats));
+ dmaProbeMode=argv[1][1]=='s'?1:argv[1][1]=='v'?3:2;
  mode=argv[1][0]-'0'; state.store(1);
  for(int i=0;i<1300 && state.load()!=3;i++)vTaskDelay(pdMS_TO_TICKS(10));
  if(state.load()!=3){cliSerialPrint("Probe timeout");return 0;}
 dump:
  cliSerialPrint("RP %u %u %lu %lu %lu %lu %lu",mode,n,(unsigned long)SystemCoreClock,(unsigned long)mc,(unsigned long)mingap,(unsigned long)maxgap,(unsigned long)busy);
+ cliSerialPrint("DMA %lu %lu %lu %lu %lu %lu",dmaStats[0],dmaStats[1],dmaStats[2],dmaStats[3],dmaStats[4],dmaStats[5]);
  cliSerialPrint("IRQ %lu %lu %lu",(unsigned long)irqn,(unsigned long)irqsum,(unsigned long)irqmax);
  for(int j=0;j<10;j++)cliSerialPrint("G %d %lu",j,(unsigned long)gaps[j]);
  for(auto &w:stats)if(w.key){

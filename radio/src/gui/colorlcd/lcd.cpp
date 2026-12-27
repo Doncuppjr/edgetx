@@ -180,6 +180,11 @@ static void init_lvgl_disp_drv()
   disp_drv.direct_mode = direct_mode;
 }
 
+#if defined(ETX_LVGL_DMA2D) && !LV_USE_GPU_STM32_DMA2D && LV_COLOR_DEPTH == 16 && !LV_COLOR_16_SWAP
+#define ETX_DMA_BLEND
+#include "lvgl_dma2d.inc"
+#endif
+
 void lcdInitDisplayDriver()
 {
   static bool lcdDriverStarted = false;
@@ -208,6 +213,13 @@ void lcdInitDisplayDriver()
 
   // Register the driver and save the created display object
   lv_disp_drv_register(&disp_drv);
+#ifdef ETX_DMA_BLEND
+  if (!disp_drv.screen_transp && !disp_drv.set_px_cb &&
+      disp_drv.draw_ctx_init == lv_draw_sw_init_ctx) {
+    auto sw = reinterpret_cast<lv_draw_sw_ctx_t *>(disp_drv.draw_ctx);
+    if (sw && sw->blend == lv_draw_sw_blend_basic) sw->blend = dmaBlend;
+  }
+#endif
 
   // remove all styles on default screen (makes it transparent as well)
   lv_obj_remove_style_all(lv_scr_act());
