@@ -686,7 +686,7 @@ if(BOOTLOADER)
 endif()
 
 add_executable(firmware ${SRC})
-if(ETX_HORUS_PORT)
+if(ETX_F429_PORT)
   foreach(app_target firmware board)
     target_include_directories(${app_target} BEFORE PRIVATE "${port_dir}" "${ETX_LV96_DIR}")
     target_compile_definitions(${app_target} PRIVATE ${port_defs} LV_MEM_SIZE=2097152

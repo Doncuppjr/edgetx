@@ -25,7 +25,7 @@ foreach(path core/lv_obj_scroll.c core/lv_obj.c core/lv_obj_style.c widgets/tabl
 endforeach()
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${port_dir}/port.py"
   "${ETX_LV96_DIR}/src" "${port_out}" COMMAND_ERROR_IS_FATAL ANY)
-if(ETX_HORUS_PORT)
+if(ETX_F429_PORT)
   option(ETX_LV96_SIZE "Use the radio compiler size policy for LVGL instead of -O3" OFF)
   if(NOT ETX_LV96_SIZE)
     set_source_files_properties(${LVGL_SOURCES} PROPERTIES COMPILE_FLAGS -O3)
