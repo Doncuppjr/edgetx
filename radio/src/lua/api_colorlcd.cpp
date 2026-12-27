@@ -29,6 +29,7 @@
 #include "widget.h"
 
 #include "lua_api.h"
+#include "gui/colorlcd/panel_damage.h"
 #include "lua_widget.h"
 #include "api_colorlcd.h"
 #include "lib_file.h"
@@ -36,6 +37,16 @@
 #define BITMAP_METATABLE "BITMAP*"
 
 BitmapBuffer* luaLcdBuffer  = nullptr;
+
+// Text and solid fills already pass through LVGL's blend callback, which
+// marks their actual spans. Other primitives can write raw framebuffer pixels.
+// In that case conservatively mark the entire widget clip before drawing.
+static BitmapBuffer *rawLcdBuffer()
+{
+  auto ctx = luaLcdBuffer->getDrawCtx();
+  if (ctx) panelDamage(ctx->buf, ctx->clip_area);
+  return luaLcdBuffer;
+}
 
 /*luadoc
 @function lcd.refresh()
@@ -69,7 +80,7 @@ static int luaLcdClear(lua_State * L)
   if (luaLcdAllowed && luaLcdBuffer) {
     LcdFlags flags = luaL_optinteger(L, 1, COLOR2FLAGS(COLOR_THEME_SECONDARY3_INDEX));
     flags = colorToRGB(flags);
-    luaLcdBuffer->clear(flags);
+    rawLcdBuffer()->clear(flags);
   }
   return 0;
 }
@@ -118,7 +129,7 @@ static int luaLcdDrawPoint(lua_State *L)
   flags = colorToRGB(flags);
 
   // drawPixel uses color value directly; hence COLOR_VAL again
-  luaLcdBuffer->drawPixel(x, y, COLOR_VAL(flags));
+  rawLcdBuffer()->drawPixel(x, y, COLOR_VAL(flags));
 
   return 0;
 }
@@ -159,15 +170,15 @@ static int luaLcdDrawLine(lua_State *L)
 
   if (pat == SOLID) {
     if (x1 == x2) {
-      luaLcdBuffer->drawVerticalLine(x1, y1 < y2 ? y1 : y2, y1 < y2 ? (y2 - y1) + 1 : (y1 - y2) + 1, pat, flags);
+      rawLcdBuffer()->drawVerticalLine(x1, y1 < y2 ? y1 : y2, y1 < y2 ? (y2 - y1) + 1 : (y1 - y2) + 1, pat, flags);
       return 0;
     } else if (y1 == y2) {
-      luaLcdBuffer->drawHorizontalLine(x1 < x2 ? x1 : x2, y1, x1 < x2 ? (x2 - x1) + 1 : (x1 - x2) + 1, pat, flags);
+      rawLcdBuffer()->drawHorizontalLine(x1 < x2 ? x1 : x2, y1, x1 < x2 ? (x2 - x1) + 1 : (x1 - x2) + 1, pat, flags);
       return 0;
     }
   }
 
-  luaLcdBuffer->drawLine(x1, y1, x2, y2, pat, flags);
+  rawLcdBuffer()->drawLine(x1, y1, x2, y2, pat, flags);
 
   return 0;
 }
@@ -322,11 +333,11 @@ static int luaLcdDrawTextLines(lua_State *L)
     if ((flags & BLINK) && !BLINK_ON_PHASE)
       return 0;
     if (flags & SHADOWED)
-      luaLcdBuffer->drawTextLines(x+1, y+1, w, h, s, flags & 0xFFFF); // force black
+      rawLcdBuffer()->drawTextLines(x+1, y+1, w, h, s, flags & 0xFFFF); // force black
     flags = (flags & 0xFFFF) | colorToRGB(flags);
   }
   
-  maxP = luaLcdBuffer->drawTextLines(x, y, w, h, s, flags);
+  maxP = rawLcdBuffer()->drawTextLines(x, y, w, h, s, flags);
   if (!invers && flags & SHADOWED) {
     maxP.x++;
     maxP.y++;
@@ -424,7 +435,7 @@ static int luaLcdDrawChannel(lua_State *L)
   LcdFlags flags = luaL_optinteger(L, 4, 0);
   flags = colorToRGB(flags);
   getvalue_t value = getValue(channel);
-  luaLcdBuffer->drawSensorCustomValue(x, y, (channel-MIXSRC_FIRST_TELEM)/3, value, flags);
+  rawLcdBuffer()->drawSensorCustomValue(x, y, (channel-MIXSRC_FIRST_TELEM)/3, value, flags);
 
   return 0;
 }
@@ -453,7 +464,7 @@ static int luaLcdDrawSwitch(lua_State *L)
   int s = luaL_checkinteger(L, 3);
   LcdFlags flags = luaL_optinteger(L, 4, 0);
   flags = colorToRGB(flags);
-  luaLcdBuffer->drawSwitch(x, y, s, flags);
+  rawLcdBuffer()->drawSwitch(x, y, s, flags);
 
   return 0;
 }
@@ -481,7 +492,7 @@ static int luaLcdDrawSource(lua_State *L)
   int s = luaL_checkinteger(L, 3);
   LcdFlags flags = luaL_optinteger(L, 4, 0);
   flags = colorToRGB(flags);
-  luaLcdBuffer->drawSource(x, y, s, flags);
+  rawLcdBuffer()->drawSource(x, y, s, flags);
 
   return 0;
 }
@@ -699,10 +710,10 @@ static int luaLcdDrawBitmap(lua_State *L)
     coord_t y = luaL_checkinteger(L, 3);
     coord_t scale = luaL_optinteger(L, 4, 0);
     if (scale) {
-      luaLcdBuffer->drawBitmap(x, y, b, 0, 0, 0, 0, scale/100.0f);
+      rawLcdBuffer()->drawBitmap(x, y, b, 0, 0, 0, 0, scale/100.0f);
     }
     else {
-      luaLcdBuffer->drawBitmap(x, y, b);
+      rawLcdBuffer()->drawBitmap(x, y, b);
     }
   }
 
@@ -737,7 +748,7 @@ static int luaLcdDrawBitmapPattern(lua_State *L)
     auto y = luaL_checkinteger(L, 3);
     auto flags = (LcdFlags)luaL_optinteger(L, 4, 0);
     flags = colorToRGB(flags);
-    luaLcdBuffer->drawBitmapPattern(x, y, reinterpret_cast<const MaskBitmap*>(m), flags);
+    rawLcdBuffer()->drawBitmapPattern(x, y, reinterpret_cast<const MaskBitmap*>(m), flags);
   }
 
   return 0;
@@ -776,7 +787,7 @@ static int luaLcdDrawBitmapPatternPie(lua_State *L)
     int endAngle = luaL_checkinteger(L, 5);
     LcdFlags flags = luaL_optinteger(L, 6, 0);
     flags = colorToRGB(flags);
-    luaLcdBuffer->drawBitmapPatternPie(x, y, reinterpret_cast<const MaskBitmap*>(m), flags, startAngle, endAngle);
+    rawLcdBuffer()->drawBitmapPatternPie(x, y, reinterpret_cast<const MaskBitmap*>(m), flags, startAngle, endAngle);
   }
 
   return 0;
@@ -815,7 +826,7 @@ static int luaLcdDrawRectangle(lua_State *L)
   uint8_t thickness = luaL_optinteger(L, 6, 1);
   uint8_t opacity = luaL_optinteger(L, 7, 0) & 0x0F;
 
-  luaLcdBuffer->drawRect(x, y, w, h, thickness, SOLID, flags, opacity);
+  rawLcdBuffer()->drawRect(x, y, w, h, thickness, SOLID, flags, opacity);
 
   return 0;
 }
@@ -887,7 +898,7 @@ static int luaLcdInvertRect(lua_State *L)
   LcdFlags flags = luaL_optinteger(L, 5, 0);
   flags = colorToRGB(flags);
 
-  luaLcdBuffer->invertRect(x, y, w, h, flags);
+  rawLcdBuffer()->invertRect(x, y, w, h, flags);
 
   return 0;
 }
@@ -925,7 +936,7 @@ static int luaLcdDrawGauge(lua_State *L)
   LcdFlags flags = luaL_optinteger(L, 7, 0);
   flags = colorToRGB(flags);
   
-  luaLcdBuffer->drawRect(x, y, w, h, 1, 0xff, flags);
+  rawLcdBuffer()->drawRect(x, y, w, h, 1, 0xff, flags);
   uint16_t len = limit((uint16_t)1, uint16_t(w*num/den), uint16_t(w));
   luaLcdBuffer->drawSolidFilledRect(x+1, y+1, len, h-2, flags);
 
@@ -1044,7 +1055,7 @@ static int luaLcdDrawCircle(lua_State *L)
   LcdFlags flags = luaL_optinteger(L, 4, 0);
   flags = colorToRGB(flags);
 
-  luaLcdBuffer->drawCircle(x, y, r, flags);
+  rawLcdBuffer()->drawCircle(x, y, r, flags);
 
   return 0;
 }
@@ -1075,7 +1086,7 @@ static int luaLcdDrawFilledCircle(lua_State *L)
   LcdFlags flags = luaL_optinteger(L, 4, 0);
   flags = colorToRGB(flags);
 
-  luaLcdBuffer->drawFilledCircle(x, y, r, flags);
+  rawLcdBuffer()->drawFilledCircle(x, y, r, flags);
 
   return 0;
 }
@@ -1107,9 +1118,9 @@ static int luaLcdDrawTriangle(lua_State *L)
   LcdFlags flags = luaL_optinteger(L, 7, 0);
   flags = colorToRGB(flags);
 
-  luaLcdBuffer->drawLine(x1, y1, x2, y2, SOLID, flags);
-  luaLcdBuffer->drawLine(x2, y2, x3, y3, SOLID, flags);
-  luaLcdBuffer->drawLine(x3, y3, x1, y1, SOLID, flags);
+  rawLcdBuffer()->drawLine(x1, y1, x2, y2, SOLID, flags);
+  rawLcdBuffer()->drawLine(x2, y2, x3, y3, SOLID, flags);
+  rawLcdBuffer()->drawLine(x3, y3, x1, y1, SOLID, flags);
 
   return 0;
 }
@@ -1141,7 +1152,7 @@ static int luaLcdDrawFilledTriangle(lua_State *L)
   LcdFlags flags = luaL_optinteger(L, 7, 0);
   flags = colorToRGB(flags);
 
-  luaLcdBuffer->drawFilledTriangle(x1, y1, x2, y2, x3, y3, flags);
+  rawLcdBuffer()->drawFilledTriangle(x1, y1, x2, y2, x3, y3, flags);
 
   return 0;
 }
@@ -1177,7 +1188,7 @@ static int luaLcdDrawArc(lua_State *L)
   flags = colorToRGB(flags);
 
   if (r > 0)
-    luaLcdBuffer->drawAnnulusSector(x, y, r - 1, r, start, end, flags);
+    rawLcdBuffer()->drawAnnulusSector(x, y, r - 1, r, start, end, flags);
 
   return 0;
 }
@@ -1213,7 +1224,7 @@ static int luaLcdDrawPie(lua_State *L)
   flags = colorToRGB(flags);
 
   if (r > 0)
-    luaLcdBuffer->drawAnnulusSector(x, y, 0, r, start, end, flags);
+    rawLcdBuffer()->drawAnnulusSector(x, y, 0, r, start, end, flags);
 
   return 0;
 }
@@ -1249,7 +1260,7 @@ static int luaLcdDrawAnnulus(lua_State *L)
   LcdFlags flags = luaL_optinteger(L, 7, 0);
   flags = colorToRGB(flags);
 
-  luaLcdBuffer->drawAnnulusSector(x, y, r1, r2, start, end, flags);
+  rawLcdBuffer()->drawAnnulusSector(x, y, r1, r2, start, end, flags);
 
   return 0;
 }
@@ -1299,7 +1310,7 @@ static int luaLcdDrawLineWithClipping(lua_State *L)
   if (dc_ymax < ymax) ymax = dc_ymax;
   
   luaLcdBuffer->setClippingRect(xmin, xmax, ymin, ymax);
-  luaLcdBuffer->drawLine(x1, y1, x2, y2, pat, flags);
+  rawLcdBuffer()->drawLine(x1, y1, x2, y2, pat, flags);
 
   // restore original clipping rect
   luaLcdBuffer->setClippingRect(dc_xmin, dc_xmax, dc_ymin, dc_ymax);
@@ -1395,7 +1406,7 @@ static int luaLcdDrawHudRectangle(lua_State *L)
   LcdFlags flags = luaL_optinteger(L, 7, 0);
   flags = colorToRGB(flags);
 
-  drawHudRectangle(luaLcdBuffer, pitch, roll, xmin, xmax, ymin, ymax, flags);
+  drawHudRectangle(rawLcdBuffer(), pitch, roll, xmin, xmax, ymin, ymax, flags);
 
   return 0;
 }
