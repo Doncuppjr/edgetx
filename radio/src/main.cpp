@@ -465,10 +465,20 @@ void guiMain(event_t evt)
     maxLuaInterval = interval;
   }
 
+
+#ifdef LIVE_RENDER_PROBE
+  RP_BLOCK(43,luaDoGc(lsWidgets, false));
+#else
   luaDoGc(lsWidgets, false);
+#endif
 
   DEBUG_TIMER_START(debugTimerLua);
+
+#ifdef LIVE_RENDER_PROBE
+  RP_BLOCK(45,luaTask(false));
+#else
   luaTask(false);
+#endif
   DEBUG_TIMER_STOP(debugTimerLua);
 
   t0 = get_tmr10ms() - t0;
@@ -714,7 +724,12 @@ static void systemMain()
 static void uiMain()
 {
 #if defined(COLORLCD)
+
+#ifdef LIVE_RENDER_PROBE
+  RP_BLOCK(47,MainWindow::instance()->run());
+#else
   MainWindow::instance()->run();
+#endif
 #endif
 
   if (inEmergencyMode()) {
@@ -762,7 +777,12 @@ static void uiMain()
   // Radio specific UI actions
   customUIActions();
 
+
+#ifdef LIVE_RENDER_PROBE
+  RP_BLOCK(49,guiMain(0));
+#else
   guiMain(0);
+#endif
 #else
   guiMain(evt);
 #endif

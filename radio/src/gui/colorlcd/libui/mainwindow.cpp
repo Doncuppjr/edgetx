@@ -1,3 +1,6 @@
+#ifdef LIVE_RENDER_PROBE
+#include "render_probe.h"
+#endif
 /*
  * Copyright (C) EdgeTX
  *
@@ -63,11 +66,21 @@ void MainWindow::run(bool trash)
 #endif
 
   if (widgetRefreshEnable)
-    ViewMain::refreshWidgets();
+  
+#ifdef LIVE_RENDER_PROBE
+  RP_BLOCK(39,ViewMain::refreshWidgets());
+#else
+  ViewMain::refreshWidgets();
+#endif
 
   auto opaque = Window::firstOpaque();
   if (opaque) {
-    opaque->checkEvents();
+  
+#ifdef LIVE_RENDER_PROBE
+  RP_BLOCK(41,opaque->checkEvents());
+#else
+  opaque->checkEvents();
+#endif
   }
 
   auto copy = children;

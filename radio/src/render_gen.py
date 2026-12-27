@@ -12,7 +12,7 @@ if p.name=='lv_refr.c':
  edit('/*Refresh the screen\'s layout if required*/','uint32_t layout=rp_time(),lt=rp_task();')
  edit('    refr_sync_areas();','    rp_count(11,rp_time()-layout);rp_count(12,rp_task()-lt); RP_BLOCK(13,refr_sync_areas());')
  edit('    refr_invalid_areas();','    RP_BLOCK(15,refr_invalid_areas());')
- edit('            refr_area(&disp_refr->inv_areas[i]);','            rp_count(17,lv_area_get_size(&disp_refr->inv_areas[i]));rp_count(18,1); refr_area(&disp_refr->inv_areas[i]);')
+ edit('            refr_area(&disp_refr->inv_areas[i]);','            rp_count(55,disp_refr->inv_areas[i].x1);rp_count(56,disp_refr->inv_areas[i].y1);rp_count(57,lv_area_get_width(&disp_refr->inv_areas[i]));rp_count(58,lv_area_get_height(&disp_refr->inv_areas[i]));rp_count(17,lv_area_get_size(&disp_refr->inv_areas[i]));rp_count(18,1); refr_area(&disp_refr->inv_areas[i]);')
  edit('        disp_refr->driver->draw_ctx->buffer_copy(', '        rp_count(19,lv_area_get_size(sync_area));disp_refr->driver->draw_ctx->buffer_copy(')
  s=re.sub(r'while\(draw_buf->flushing\) \{[^}]*\}',lambda m:'RP_BLOCK(30,'+m.group()+');',s)
 else:

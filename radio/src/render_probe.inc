@@ -1,7 +1,7 @@
 #include "render_probe.h"
 #include <atomic>
 namespace renderprobe {
-constexpr unsigned N=300,F=39;
+constexpr unsigned N=300,F=60;
 struct Sample{uint32_t v[F];};
 static Sample samples[N] __attribute__((section(".sdram"),aligned(32)));
 static std::atomic<int> state{0};
@@ -48,9 +48,11 @@ extern "C" void rp_invalidate(){
 static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
  if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels");return 0;}
+ if(state.load()==3 && argv[1][1]=='r')goto dump;
  mode=argv[1][0]-'0'; state.store(1);
  for(int i=0;i<1300 && state.load()!=3;i++)vTaskDelay(pdMS_TO_TICKS(10));
  if(state.load()!=3){cliSerialPrint("Probe timeout");return 0;}
+dump:
  cliSerialPrint("RP %u %u %lu %lu %lu %lu %lu",mode,n,(unsigned long)SystemCoreClock,(unsigned long)mc,(unsigned long)mingap,(unsigned long)maxgap,(unsigned long)busy);
  cliSerialPrint("IRQ %lu %lu %lu",(unsigned long)irqn,(unsigned long)irqsum,(unsigned long)irqmax);
  for(int j=0;j<10;j++)cliSerialPrint("G %d %lu",j,(unsigned long)gaps[j]);
@@ -58,9 +60,9 @@ static int cliProbe(const char **argv){
   for(unsigned j=0;j<F;j+=10){
    cliSerialPrintf("D %u %u",i,j);
    for(unsigned k=j;k<j+10 && k<F;k++)cliSerialPrintf(" %lu",(unsigned long)samples[i].v[k]);
-   cliSerialCrlf();
+   cliSerialCrlf();vTaskDelay(5);
   }
-  vTaskDelay(2);
+
  }
  cliSerialPrint("ENDRP");return 0;
 }

@@ -1,3 +1,6 @@
+#ifdef LIVE_RENDER_PROBE
+#include "render_probe.h"
+#endif
 /*
  * Copyright (C) EdgeTX
  *
@@ -86,9 +89,19 @@ void WidgetsContainer::refreshWidgets(bool inForeground)
     for (int i = 0; i < zoneCount; i++) {
       if (widgets[i] && !widgets[i]->deleted()) {
         if ((inForeground && widgets[i]->isOnScreen()) || widgets[i]->isFullscreen())
-          widgets[i]->foreground();
+        
+#ifdef LIVE_RENDER_PROBE
+  RP_BLOCK(51,widgets[i]->foreground());
+#else
+  widgets[i]->foreground();
+#endif
         else
-          widgets[i]->background();
+        
+#ifdef LIVE_RENDER_PROBE
+  RP_BLOCK(53,widgets[i]->background());
+#else
+  widgets[i]->background();
+#endif
       }
     }
   }

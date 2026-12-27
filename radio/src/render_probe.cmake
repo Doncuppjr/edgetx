@@ -12,6 +12,7 @@ if(LIVE_RENDER_PROBE AND PCB STREQUAL "TX16SMK3" AND CLI AND UART4_POSE_AUDIO_BE
       if(NOT rc EQUAL 0)
         message(FATAL_ERROR "Render instrumentation failed for ${f}")
       endif()
+      set_source_files_properties("${dest}" PROPERTIES COMPILE_FLAGS "-O3")
       list(APPEND patched "${dest}")
     else()
       list(APPEND patched "${f}")
