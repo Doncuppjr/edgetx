@@ -1,6 +1,6 @@
 # EdgeTX native simulator migration
 
-This branch keeps firmware, bootloader and the default simulator on EdgeTX LVGL 8.4.1. The opt-in Linux SDL simulator uses the upstream 9.6.1 source tree. No radio flash is required. Use a clean build directory and the native EdgeTX Python environment, CMake, Ninja, GCC, SDL2 development files and a working OpenGL driver. CMake also fetches GoogleTest v1.14.0 and Dear ImGui v1.92.6. Qt Companion is disabled in this test.
+By default this branch keeps firmware, bootloader and the simulator on EdgeTX LVGL 8.4.1. The opt-in Linux SDL simulator uses the upstream 9.6.1 source tree. No radio flash is required. Use a clean build directory and the native EdgeTX Python environment, CMake, Ninja, GCC, SDL2 development files and a working OpenGL driver. CMake also fetches GoogleTest v1.14.0 and Dear ImGui v1.92.6. Qt Companion is disabled in this test.
 
 ## Reproduce from the EdgeTX checkout
 
@@ -49,4 +49,4 @@ The pre-port scan found 368 C/C++ source and header files with LVGL identifiers,
 
 * The simulator uses a direct RGB565 double buffer, native SDL flush acknowledgement and new input devices. Layer drawing, canvas helpers, image decoding, styles and table draw events use a transitional compatibility header. The upstream v8 API map alone cannot cover those interfaces.
 * The native configuration uses an 8 MiB LVGL pool, private headers, integer points, font data, bidi, QR and snapshots. Measure RAM and flash separately before embedded deployment. Recheck translated fonts, alpha and mask images, Lua custom drawing, clipping, screenshots, table decoration and touch navigation.
-* Hardware DMA2D, cache coherency, boot display, render instrumentation, Companion and production footprint remain separate follow-up work. The firmware build excludes the 9.6 sources. Keep the Mk3 lifecycle and GX12 BENCH_NATIVE_BIN helpers for future radio testing.
+* Hardware DMA2D, cache coherency, boot display, render instrumentation, Companion and production footprint remain separate follow-up work. The default firmware build excludes the 9.6 sources. See horus.md for the opt-in F429 profile. Keep the Mk3 lifecycle and GX12 BENCH_NATIVE_BIN helpers for future radio testing.

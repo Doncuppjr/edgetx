@@ -31,14 +31,19 @@
 #include "dma2d.h"
 #endif
 
+#if !defined(ETX_LV96) || !defined(SIMU)
 #if LV_MEM_CUSTOM == 0
 char LVGL_MEM_BUFFER[LV_MEM_SIZE] __SDRAM __ALIGNED(16);
 
+#ifdef ETX_LV96
+extern "C"
+#endif
 char* get_lvgl_mem(int nbytes)
 {
   UNUSED(nbytes);
   return LVGL_MEM_BUFFER;
 }
+#endif
 #endif
 
 pixel_t LCD_FIRST_FRAME_BUFFER[DISPLAY_BUFFER_SIZE] __SDRAM __ALIGNED(64);
@@ -82,7 +87,8 @@ static void flushLcd(lv_disp_drv_t* disp_drv, const lv_area_t* area,
 #ifdef ETX_LV96
                      uint8_t* color_p)
 {
-  if (!lv_display_flush_is_last(disp_drv)) {
+  if (lv_display_get_render_mode(disp_drv) == LV_DISPLAY_RENDER_MODE_DIRECT &&
+      !lv_display_flush_is_last(disp_drv)) {
 #else
                      lv_color_t* color_p)
 {
@@ -168,10 +174,20 @@ static void clear_frame_buffers()
 static void init_lvgl_disp_drv()
 {
 #ifdef ETX_LV96
-  disp_drv = lv_display_create(LCD_W,LCD_H);
+  disp_drv = lv_display_create(LCD_W, LCD_H);
   lv_display_set_color_format(disp_drv, LV_COLOR_FORMAT_RGB565);
-  lv_display_set_buffers(disp_drv, LCD_FIRST_FRAME_BUFFER, LCD_SECOND_FRAME_BUFFER,
-                         sizeof(LCD_FIRST_FRAME_BUFFER), LV_DISPLAY_RENDER_MODE_DIRECT);
+  bool direct = true;
+#if LCD_VERTICAL_INVERT && !defined(SIMU)
+  direct = false;
+#if defined(RADIO_F16)
+  direct = hardwareOptions.pcbrev > 0;
+#endif
+#endif
+  // LTDC owns the rotated back buffer. Supply packed dirty areas on this path.
+  lv_display_set_buffers(disp_drv, LCD_FIRST_FRAME_BUFFER,
+                         direct ? LCD_SECOND_FRAME_BUFFER : nullptr,
+                         sizeof(LCD_FIRST_FRAME_BUFFER),
+                         direct ? LV_DISPLAY_RENDER_MODE_DIRECT : LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(disp_drv, flushLcd);
 #else
   int direct_mode = 1;
@@ -203,7 +219,7 @@ static void init_lvgl_disp_drv()
 
 }
 
-#if defined(ETX_LVGL_DMA2D) && !LV_USE_GPU_STM32_DMA2D && LV_COLOR_DEPTH == 16 && !LV_COLOR_16_SWAP
+#if !defined(ETX_LV96) && defined(ETX_LVGL_DMA2D) && !LV_USE_GPU_STM32_DMA2D && LV_COLOR_DEPTH == 16 && !LV_COLOR_16_SWAP
 #define ETX_DMA_BLEND
 #include "lvgl_dma2d.inc"
 #endif
