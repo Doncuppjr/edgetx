@@ -7,7 +7,7 @@ static unsigned requestedOverdraw, overdraw = 3;
 extern "C" int rp_overdraw(unsigned bit){return overdraw & bit;}
 uint32_t dmaStats[6];
 namespace renderprobe {
-constexpr unsigned N=300,F=70;
+constexpr unsigned N=300,F=90;
 struct Sample{uint32_t v[F];};
 static Sample samples[N] __attribute__((section(".sdram"),aligned(32)));
 static std::atomic<int> state{0};
@@ -17,13 +17,71 @@ static Sample *cur;
 struct WidgetStat {
  const void *key;
  char name[32];
- unsigned zone, calls, total, peak;
+ unsigned zone, calls, total, peak, draws, paint[5];
 };
 static WidgetStat stats[24];
 }
 using namespace renderprobe;
 extern "C" uint32_t rp_time(){return DWT->CYCCNT;}
 extern "C" uint32_t rp_task(){return ulTaskGetRunTimeCounter(xTaskGetCurrentTaskHandle());}
+// Charge each task-clock interval once to the innermost paint operation.
+// Widget ownership is an independent dimension, never an extra time bucket.
+namespace {
+unsigned op;
+uint32_t stamp;
+WidgetStat *owner;
+
+void charge()
+{
+  uint32_t now = rp_task();
+  if (op) {
+    uint32_t dt = now - stamp;
+    cur->v[op] += dt;
+    if (owner) {
+      unsigned group = op == 71 || op == 72 || op == 76 ? 1 :
+                       op >= 77 && op <= 79 ? 2 :
+                       op == 80 || op == 81 ? 3 :
+                       op == 73 || op == 74 ? 4 : 0;
+      owner->paint[group] += dt;
+      cur->v[84] += dt;
+      cur->v[85 + group] += dt;
+    }
+  }
+  stamp = now;
+}
+}
+
+extern "C" RPscope rp_enter(unsigned next, const void *obj)
+{
+  RPscope saved = {};
+  if (dmaProbeMode != 9 || !cur || (!op && next != 70)) return saved;
+  if (obj) {
+    for (auto &w : stats) {
+      if (!w.key) break;
+      if (w.key != obj) continue;
+      charge();
+      saved = {op, owner, 1};
+      owner = &w;
+      ++w.draws;
+      return saved;
+    }
+    return saved;
+  }
+  // The blend called from a glyph belongs to both the font and alpha views.
+  if (op == 72 && next >= 77 && next <= 79) next = 76;
+  charge();
+  saved = {op, owner, 1};
+  op = next;
+  return saved;
+}
+
+extern "C" void rp_leave(RPscope *saved)
+{
+  if (!saved->active) return;
+  charge();
+  owner = static_cast<WidgetStat *>(saved->owner);
+  op = saved->op;
+}
 extern "C" int rp_detail(){return cur && mode!=3 && mode!=4;}
 extern "C" void rp_count(unsigned i,unsigned x){if(cur)cur->v[i]+=x;}
 extern "C" void rp_widget(const void *key,const char *name,unsigned zone,unsigned elapsed){
@@ -92,10 +150,11 @@ extern "C" void rp_invalidate(){
 }
 static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
- if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix u staged without tile reuse, b original copy, k verify panel, s SW, v verify, c copy, f fill");return 0;}
+ if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix x exclusive, u staged without tile reuse, b original copy, k verify panel, s SW, v verify, c copy, f fill");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
  requestedOverdraw=argv[1][1]=='p'?4:argv[1][1]=='s'?0:argv[1][1]=='w'?1:argv[1][1]=='t'?2:3;
  switch (argv[1][1]) {
+   case 'x': requestedDmaMode=9; break;
    case 'b': requestedDmaMode=6; break;
    case 'k': requestedDmaMode=7; break;
    case 'u': requestedDmaMode=8; break;
@@ -116,6 +175,10 @@ dump:
  for(auto &w:stats)if(w.key){
   vTaskDelay(5);
   cliSerialPrint("W %u %u %u %u %s",w.zone,w.calls,w.total,w.peak,w.name);
+  if(requestedDmaMode == 9) {
+    vTaskDelay(5);
+    cliSerialPrint("P %u %u %u %u %u %u %u %s",w.zone,w.draws,w.paint[0],w.paint[1],w.paint[2],w.paint[3],w.paint[4],w.name);
+  }
  }
  for(unsigned i=0;i<n;i++){
   for(unsigned j=0;j<F;j+=10){

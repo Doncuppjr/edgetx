@@ -151,6 +151,7 @@ static bool copyPanelRows(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
     return false;
 
 #ifdef LIVE_RENDER_PROBE
+  RP_SCOPE(75, nullptr);
   const auto start = rp_time();
   if (dmaProbeMode == 6) {
     panelDamage(ctx->buf, &a);

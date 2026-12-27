@@ -48,7 +48,8 @@ static void startLcdRefresh(lv_disp_drv_t *disp_drv, uint16_t *buffer,
   // faster than cleaning by address
 #ifdef LIVE_RENDER_PROBE
   rp_compare(buffer);
-  uint32_t ts=rp_time(); SCB_CleanDCache(); rp_count(28,rp_time()-ts);rp_submit();
+  { RP_SCOPE(82, nullptr); uint32_t ts=rp_time(); SCB_CleanDCache(); rp_count(28,rp_time()-ts); }
+  rp_submit();
 #else
   SCB_CleanDCache();
 #endif

@@ -93,7 +93,7 @@ void WidgetsContainer::refreshWidgets(bool inForeground)
         {
           auto t = rp_task();
           RP_BLOCK(51,widgets[i]->foreground());
-          rp_widget(widgets[i], widgets[i]->getFactory()->getName(), i, rp_task()-t);
+          rp_widget(widgets[i]->getLvObj(), widgets[i]->getFactory()->getName(), i, rp_task()-t);
         }
 #else
           widgets[i]->foreground();

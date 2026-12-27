@@ -17,6 +17,10 @@ void rp_submit(void);
 void rp_irq(void);
 void rp_mix(uint32_t t);
 int rp_detail(void);
+typedef struct {unsigned op; void *owner; unsigned active;} RPscope;
+RPscope rp_enter(unsigned op, const void *obj);
+void rp_leave(RPscope *scope);
+#define RP_SCOPE(i,obj) RPscope rp_scope __attribute__((cleanup(rp_leave))) = rp_enter(i,obj)
 #ifdef __cplusplus
 }
 #endif
