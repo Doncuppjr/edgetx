@@ -7,7 +7,7 @@ static unsigned requestedOverdraw, overdraw = 3;
 extern "C" int rp_overdraw(unsigned bit){return overdraw & bit;}
 uint32_t dmaStats[6];
 namespace renderprobe {
-constexpr unsigned N=300,F=90;
+constexpr unsigned N=300,F=100;
 struct Sample{uint32_t v[F];};
 static Sample samples[N] __attribute__((section(".sdram"),aligned(32)));
 static std::atomic<int> state{0};
@@ -17,7 +17,7 @@ static Sample *cur;
 struct WidgetStat {
  const void *key;
  char name[32];
- unsigned zone, calls, total, peak, draws, paint[5];
+ unsigned zone, calls, total, peak, draws, paint[5], events[5], objects;
 };
 static WidgetStat stats[24];
 }
@@ -29,6 +29,8 @@ extern "C" uint32_t rp_task(){return ulTaskGetRunTimeCounter(xTaskGetCurrentTask
 namespace {
 unsigned op;
 uint32_t stamp;
+// Accumulate locally to avoid repeated SDRAM writes in the inner loops.
+uint32_t bins[30];
 WidgetStat *owner;
 
 void charge()
@@ -36,15 +38,19 @@ void charge()
   uint32_t now = rp_task();
   if (op) {
     uint32_t dt = now - stamp;
-    cur->v[op] += dt;
+    bins[op - 70] += dt;
+    if (op >= 90) {
+      bins[0] += dt;  // drill-down within the other bucket
+      if (owner) owner->events[op - 90] += dt;
+    }
     if (owner) {
       unsigned group = op == 71 || op == 72 || op == 76 ? 1 :
                        op >= 77 && op <= 79 ? 2 :
                        op == 80 || op == 81 ? 3 :
                        op == 73 || op == 74 ? 4 : 0;
       owner->paint[group] += dt;
-      cur->v[84] += dt;
-      cur->v[85 + group] += dt;
+      bins[14] += dt;
+      bins[15 + group] += dt;
     }
   }
   stamp = now;
@@ -72,6 +78,10 @@ extern "C" RPscope rp_enter(unsigned next, const void *obj)
   charge();
   saved = {op, owner, 1};
   op = next;
+  if (op >= 90) {
+    bins[op - 70 + 5]++;
+    if (owner && op != 94) ++owner->objects;
+  }
   return saved;
 }
 
@@ -134,12 +144,14 @@ extern "C" void rp_startloop(){
  }
  if(state.load()!=2)return;
  if(requestedOverdraw==4)overdraw=(n&1)?3:0;
+ memset(bins,0,sizeof(bins));
  cur=&samples[n];memset(cur,0,sizeof(*cur));
  beginTime=rp_time();beginCpu=rp_task();cur->v[0]=portGET_RUN_TIME_COUNTER_VALUE()-started;
 }
 extern "C" void rp_endloop(){
  if(!cur)return;
  cur->v[1]=rp_time()-beginTime;cur->v[2]=rp_task()-beginCpu;
+ memcpy(cur->v+70,bins,sizeof(bins));
  cur=nullptr;
  if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);if (dmaProbeMode == 8) panelResetDamage();dmaProbeMode=0;overdraw=3;state.store(3);}
 }
@@ -178,6 +190,8 @@ dump:
   if(requestedDmaMode == 9) {
     vTaskDelay(5);
     cliSerialPrint("P %u %u %u %u %u %u %u %s",w.zone,w.draws,w.paint[0],w.paint[1],w.paint[2],w.paint[3],w.paint[4],w.name);
+    vTaskDelay(5);
+    cliSerialPrint("E %u %u %u %u %u %u %u %s",w.zone,w.objects,w.events[0],w.events[1],w.events[2],w.events[3],w.events[4],w.name);
   }
  }
  for(unsigned i=0;i<n;i++){

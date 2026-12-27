@@ -8,6 +8,18 @@ def edit(a,b):
  assert a in s,a
  s=s.replace(a,b)
 if p.name=='lv_refr.c':
+ s='#include <lvgl/lvgl.h>\n'+s
+ edit('lv_event_send(obj, LV_EVENT_DRAW_MAIN_BEGIN, draw_ctx);',
+      '''{ RP_SCOPE(obj->class_p == &lv_label_class ? 90 :
+                  obj->class_p == &lv_img_class ? 91 :
+                  obj->class_p == &lv_obj_class ? 92 : 93, NULL);
+        lv_event_send(obj, LV_EVENT_DRAW_MAIN_BEGIN, draw_ctx);''')
+ edit('lv_event_send(obj, LV_EVENT_DRAW_MAIN_END, draw_ctx);',
+      'lv_event_send(obj, LV_EVENT_DRAW_MAIN_END, draw_ctx); }')
+ for target,arg in [('obj','draw_ctx'),('parent','(void *)draw_ctx')]:
+  for part in ['BEGIN','END']:
+   line=f'lv_event_send({target}, LV_EVENT_DRAW_POST_{part}, {arg});'
+   edit(line, '{ RP_SCOPE(94, NULL); '+line if part=='BEGIN' else line+' }')
  edit('if(suc == false)  return;', 'if(suc == false)  return; rp_count(9,lv_area_get_size(&com_area));rp_count(10,1);')
  edit('/*Refresh the screen\'s layout if required*/','uint32_t layout=rp_time(),lt=rp_task();')
  edit('void refr_obj(lv_draw_ctx_t * draw_ctx, lv_obj_t * obj)\n{', 'void refr_obj(lv_draw_ctx_t * draw_ctx, lv_obj_t * obj)\n{ RP_SCOPE(0, obj);')
