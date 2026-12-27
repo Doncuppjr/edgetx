@@ -4,14 +4,15 @@
 #include "stm32_hal_ll.h"
 #ifdef LIVE_RENDER_PROBE
 #include "render_probe.h"
-extern unsigned dmaProbeMode, dmaPace, dmaStrip;
+extern unsigned dmaProbeMode;
 extern uint32_t dmaStats[6];
 #endif
 
 static bool dmaOpaque(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
 {
 #ifdef LIVE_RENDER_PROBE
-  if (dmaProbeMode == 1) return false;
+  if (dmaProbeMode == 1 || (dmaProbeMode == 4 && d->src_buf) ||
+      (dmaProbeMode == 5 && !d->src_buf)) return false;
 #endif
   if (d->opa < LV_OPA_MAX || d->blend_mode != LV_BLEND_MODE_NORMAL ||
       (d->mask_buf && d->mask_res != LV_DRAW_MASK_RES_FULL_COVER) ||
@@ -22,7 +23,7 @@ static bool dmaOpaque(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
   if (!_lv_area_intersect(&a, d->blend_area, ctx->clip_area)) return false;
   const unsigned w = lv_area_get_width(&a), h = lv_area_get_height(&a);
   const unsigned stride = lv_area_get_width(ctx->buf_area);
-  if (w*h < 2048 || w > stride || stride > LCD_W ||
+  if (w*h < 2048 || w > 2048 || w > stride || stride > LCD_W ||
       a.x1 < ctx->buf_area->x1 || a.y1 < ctx->buf_area->y1 ||
       a.x2 > ctx->buf_area->x2 || a.y2 > ctx->buf_area->y2) return false;
   auto dst = static_cast<lv_color_t *>(ctx->buf) +
@@ -42,7 +43,7 @@ static bool dmaOpaque(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
   uint32_t ts = rp_time();
 #endif
 #if __DCACHE_PRESENT == 1U
-  SCB_CleanInvalidateDCache();
+  SCB_CleanDCache();
 #endif
   __DSB();
 #ifdef LIVE_RENDER_PROBE
@@ -50,12 +51,9 @@ static bool dmaOpaque(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
   ts = rp_time();
 #endif
   // Keep each burst short enough for other tasks that execute from SDRAM.
-  unsigned pace = 8;
-#ifdef LIVE_RENDER_PROBE
-  if (dmaProbeMode) pace = dmaPace;
-#endif
+  constexpr unsigned pace = 8;
   const unsigned previous = DMA2D->AMTCR;
-  DMA2D->AMTCR = pace ? DMA2D_AMTCR_EN | (pace << 8) : 0;
+  DMA2D->AMTCR = DMA2D_AMTCR_EN | (pace << DMA2D_AMTCR_DT_Pos);
   DMA2D->CR = src ? 0 : LL_DMA2D_MODE_R2M;
   DMA2D->OPFCCR = LL_DMA2D_OUTPUT_MODE_RGB565;
   DMA2D->OOR = stride-w;
@@ -65,13 +63,11 @@ static bool dmaOpaque(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
   } else {
     DMA2D->OCOLR = d->color.full;
   }
-  unsigned limit = 2048;
-#ifdef LIVE_RENDER_PROBE
-  if (dmaProbeMode) limit = dmaStrip;
-#endif
+  // Copies both read and write SDRAM, so give them half the pixel budget.
+  const unsigned limit = src ? 2048 : 4096;
   const unsigned rows = limit / w;
   bool ok = true;
-  unsigned starts = 0;
+  [[maybe_unused]] unsigned starts = 0;
   for (unsigned y=0; y<h; y+=rows) {
     const unsigned count = (h-y < rows) ? h-y : rows;
     DMA2D->IFCR = 0x3f;
