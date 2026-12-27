@@ -1,0 +1,24 @@
+from pathlib import Path
+import sys,re
+root=Path(__file__).resolve().parent
+p=Path(sys.argv[1]).resolve()
+s=p.read_text()
+def edit(a,b):
+ global s
+ assert a in s,a
+ s=s.replace(a,b)
+if p.name=='lv_refr.c':
+ edit('if(suc == false)  return;', 'if(suc == false)  return; rp_count(9,lv_area_get_size(&com_area));rp_count(10,1);')
+ edit('/*Refresh the screen\'s layout if required*/','uint32_t layout=rp_time(),lt=rp_task();')
+ edit('    refr_sync_areas();','    rp_count(11,rp_time()-layout);rp_count(12,rp_task()-lt); RP_BLOCK(13,refr_sync_areas());')
+ edit('    refr_invalid_areas();','    RP_BLOCK(15,refr_invalid_areas());')
+ edit('            refr_area(&disp_refr->inv_areas[i]);','            rp_count(17,lv_area_get_size(&disp_refr->inv_areas[i]));rp_count(18,1); refr_area(&disp_refr->inv_areas[i]);')
+ edit('        disp_refr->driver->draw_ctx->buffer_copy(', '        rp_count(19,lv_area_get_size(sync_area));disp_refr->driver->draw_ctx->buffer_copy(')
+ s=re.sub(r'while\(draw_buf->flushing\) \{[^}]*\}',lambda m:'RP_BLOCK(30,'+m.group()+');',s)
+else:
+ fn,idx={'lv_draw_label.c':('lv_draw_label',20),'lv_draw_sw_letter.c':('lv_draw_sw_letter',22),'lv_draw_sw_rect.c':('lv_draw_sw_rect',24),'lv_draw_img.c':('lv_draw_img',26),'lv_draw_sw_blend.c':('lv_draw_sw_blend_basic',36)}[p.name]
+ s,num=re.subn(r'\b'+fn+r'\([^;{}]*\)\s*\{',lambda m:m.group()+' RP_OP('+str(idx)+');',s)
+ assert num==1
+s=re.sub(r'(#\s*include\s*")([^"]+)"',lambda m:m[1]+str((p.parent/m[2]).resolve())+'"' if (p.parent/m[2]).exists() else m[0],s)
+Path(sys.argv[2]).write_text('#include "render_probe.h"\n'+s)
+

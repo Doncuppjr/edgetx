@@ -1,3 +1,6 @@
+#ifdef LIVE_RENDER_PROBE
+#include "render_probe.h"
+#endif
 /*
  * Copyright (C) EdgeTX
  *
@@ -59,10 +62,18 @@ void DMACopyBitmap(uint16_t *dest, uint16_t destw, uint16_t desth, uint16_t x,
                    uint16_t srch, uint16_t srcx, uint16_t srcy, uint16_t w,
                    uint16_t h)
 {
+#ifdef LIVE_RENDER_PROBE
+  uint32_t ts=rp_time();DMAWait();rp_count(32,rp_time()-ts);
+#else
   DMAWait();
+#endif
 
 #if __CORTEX_M >= 0x07
+#ifdef LIVE_RENDER_PROBE
+  ts=rp_time();SCB_CleanInvalidateDCache();rp_count(33,rp_time()-ts);
+#else
   SCB_CleanInvalidateDCache();
+#endif
 #endif
 
   LL_DMA2D_DeInit(DMA2D);
@@ -85,7 +96,11 @@ void DMACopyBitmap(uint16_t *dest, uint16_t destw, uint16_t desth, uint16_t x,
   LL_DMA2D_FGND_SetAlpha(DMA2D, 0);
 
   /* Start Transfer */
+#ifdef LIVE_RENDER_PROBE
+  rp_count(34,1);rp_count(35,w*h);LL_DMA2D_Start(DMA2D);
+#else
   LL_DMA2D_Start(DMA2D);
+#endif
 
 }
 
@@ -94,10 +109,18 @@ void DMACopyAlphaBitmap(uint16_t *dest, uint16_t destw, uint16_t desth,
                         uint16_t srcw, uint16_t srch, uint16_t srcx,
                         uint16_t srcy, uint16_t w, uint16_t h)
 {
+#ifdef LIVE_RENDER_PROBE
+  uint32_t ts=rp_time();DMAWait();rp_count(32,rp_time()-ts);
+#else
   DMAWait();
+#endif
 
 #if __CORTEX_M >= 0x07
+#ifdef LIVE_RENDER_PROBE
+  ts=rp_time();SCB_CleanInvalidateDCache();rp_count(33,rp_time()-ts);
+#else
   SCB_CleanInvalidateDCache();
+#endif
 #endif
 
   LL_DMA2D_DeInit(DMA2D);
@@ -126,7 +149,11 @@ void DMACopyAlphaBitmap(uint16_t *dest, uint16_t destw, uint16_t desth,
   LL_DMA2D_BGND_SetAlpha(DMA2D, 0);
 
   /* Start Transfer */
+#ifdef LIVE_RENDER_PROBE
+  rp_count(34,1);rp_count(35,w*h);LL_DMA2D_Start(DMA2D);
+#else
   LL_DMA2D_Start(DMA2D);
+#endif
 
 }
 
@@ -136,10 +163,18 @@ void DMACopyAlphaMask(uint16_t *dest, uint16_t destw, uint16_t desth,
                       uint16_t srch, uint16_t srcx, uint16_t srcy, uint16_t w,
                       uint16_t h, uint16_t bg_color)
 {
+#ifdef LIVE_RENDER_PROBE
+  uint32_t ts=rp_time();DMAWait();rp_count(32,rp_time()-ts);
+#else
   DMAWait();
+#endif
 
 #if __CORTEX_M >= 0x07
+#ifdef LIVE_RENDER_PROBE
+  ts=rp_time();SCB_CleanInvalidateDCache();rp_count(33,rp_time()-ts);
+#else
   SCB_CleanInvalidateDCache();
+#endif
 #endif
 
   LL_DMA2D_DeInit(DMA2D);
@@ -171,15 +206,27 @@ void DMACopyAlphaMask(uint16_t *dest, uint16_t destw, uint16_t desth,
   LL_DMA2D_BGND_SetAlpha(DMA2D, 0);
 
   /* Start Transfer */
+#ifdef LIVE_RENDER_PROBE
+  rp_count(34,1);rp_count(35,w*h);LL_DMA2D_Start(DMA2D);
+#else
   LL_DMA2D_Start(DMA2D);
+#endif
 
 }
 
 void DMABitmapConvert(uint16_t * dest, const uint8_t * src, uint16_t w, uint16_t h, uint32_t format)
 {
+#ifdef LIVE_RENDER_PROBE
+  uint32_t ts=rp_time();DMAWait();rp_count(32,rp_time()-ts);
+#else
   DMAWait();
+#endif
 #if __CORTEX_M >= 0x07
+#ifdef LIVE_RENDER_PROBE
+  ts=rp_time();SCB_CleanInvalidateDCache();rp_count(33,rp_time()-ts);
+#else
   SCB_CleanInvalidateDCache();
+#endif
 #endif
 
   LL_DMA2D_DeInit(DMA2D);
@@ -201,6 +248,10 @@ void DMABitmapConvert(uint16_t * dest, const uint8_t * src, uint16_t w, uint16_t
   LL_DMA2D_FGND_SetAlpha(DMA2D, 0);
 
   /* Start Transfer */
+#ifdef LIVE_RENDER_PROBE
+  rp_count(34,1);rp_count(35,w*h);LL_DMA2D_Start(DMA2D);
+#else
   LL_DMA2D_Start(DMA2D);
+#endif
 
 }

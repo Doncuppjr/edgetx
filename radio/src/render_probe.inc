@@ -1,0 +1,66 @@
+#include "render_probe.h"
+#include <atomic>
+namespace renderprobe {
+constexpr unsigned N=300,F=39;
+struct Sample{uint32_t v[F];};
+static Sample samples[N] __attribute__((section(".sdram"),aligned(32)));
+static std::atomic<int> state{0};
+static unsigned n,mode;static uint32_t started,beginCpu,beginTime;
+static volatile uint32_t lastmix,mc,maxgap,mingap,busy,gaps[10],submitted,irqsum,irqmax,irqn;
+static Sample *cur;
+}
+using namespace renderprobe;
+extern "C" uint32_t rp_time(){return DWT->CYCCNT;}
+extern "C" uint32_t rp_task(){return ulTaskGetRunTimeCounter(xTaskGetCurrentTaskHandle());}
+extern "C" int rp_detail(){return cur && mode!=3 && mode!=4;}
+extern "C" void rp_count(unsigned i,unsigned x){if(cur)cur->v[i]+=x;}
+extern "C" void rp_mix(uint32_t t){
+ if(state.load()!=2)return;
+ if(lastmix){unsigned d=t-lastmix;mc++;if(d>maxgap)maxgap=d;if(d<mingap)mingap=d;
+ unsigned k=d<900?0:d<950?1:d<990?2:d<=1010?3:d<=1050?4:d<=1100?5:d<=1250?6:d<=1500?7:d<=2000?8:9;
+ gaps[k]++;}
+ lastmix=t;if(DMA2D->CR & DMA2D_CR_START)busy++;
+}
+extern "C" void rp_submit(){if(cur){submitted=rp_time();rp_count(29,1);}}
+extern "C" void rp_irq(){if(submitted && state.load()==2){
+ unsigned d=rp_time()-submitted;submitted=0;irqn++;irqsum+=d;if(d>irqmax)irqmax=d;}}
+extern "C" void rp_startloop(){
+ if(state.load()==1){
+  mc=maxgap=lastmix=busy=irqsum=irqmax=irqn=submitted=0;mingap=0xffffffff;
+  for(auto &g:gaps)g=0;
+  n=0;started=portGET_RUN_TIME_COUNTER_VALUE();state.store(2);
+ }
+ if(state.load()!=2)return;
+ cur=&samples[n];memset(cur,0,sizeof(*cur));
+ beginTime=rp_time();beginCpu=rp_task();cur->v[0]=portGET_RUN_TIME_COUNTER_VALUE()-started;
+}
+extern "C" void rp_endloop(){
+ if(!cur)return;
+ cur->v[1]=rp_time()-beginTime;cur->v[2]=rp_task()-beginCpu;
+ cur=nullptr;
+ if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000)state.store(3);
+}
+extern "C" void rp_invalidate(){
+ if(!cur)return;
+ if(mode==1||mode==4)lv_obj_invalidate(lv_scr_act());
+ if(mode==2){lv_area_t a={0,200,799,239};_lv_inv_area(lv_disp_get_default(),&a);}
+}
+static int cliProbe(const char **argv){
+ if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
+ if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'4'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull");return 0;}
+ mode=argv[1][0]-'0'; state.store(1);
+ for(int i=0;i<1300 && state.load()!=3;i++)vTaskDelay(pdMS_TO_TICKS(10));
+ if(state.load()!=3){cliSerialPrint("Probe timeout");return 0;}
+ cliSerialPrint("RP %u %u %lu %lu %lu %lu %lu",mode,n,(unsigned long)SystemCoreClock,(unsigned long)mc,(unsigned long)mingap,(unsigned long)maxgap,(unsigned long)busy);
+ cliSerialPrint("IRQ %lu %lu %lu",(unsigned long)irqn,(unsigned long)irqsum,(unsigned long)irqmax);
+ for(int j=0;j<10;j++)cliSerialPrint("G %d %lu",j,(unsigned long)gaps[j]);
+ for(unsigned i=0;i<n;i++){
+  for(unsigned j=0;j<F;j+=10){
+   cliSerialPrintf("D %u %u",i,j);
+   for(unsigned k=j;k<j+10 && k<F;k++)cliSerialPrintf(" %lu",(unsigned long)samples[i].v[k]);
+   cliSerialCrlf();
+  }
+  vTaskDelay(2);
+ }
+ cliSerialPrint("ENDRP");return 0;
+}

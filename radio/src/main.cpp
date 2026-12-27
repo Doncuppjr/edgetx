@@ -1,3 +1,6 @@
+#ifdef LIVE_RENDER_PROBE
+#include "render_probe.h"
+#endif
 /*
  * Copyright (C) EdgeTX
  *
@@ -779,6 +782,10 @@ static void uiMain()
 
 void perMain()
 {
+#ifdef LIVE_RENDER_PROBE
+  rp_startloop(); RP_BLOCK(3,systemMain()); RP_BLOCK(5,uiMain()); rp_endloop();
+#else
   systemMain();
   uiMain();
+#endif
 }

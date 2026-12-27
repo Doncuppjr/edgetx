@@ -1,3 +1,6 @@
+#ifdef LIVE_RENDER_PROBE
+#include "render_probe.h"
+#endif
 /*
  * Copyright (C) EdgeTX
  *
@@ -460,7 +463,11 @@ void LvglWrapper::run()
       lvglInjectKeyboardEnter();
     }
 #endif
+#ifdef LIVE_RENDER_PROBE
+    rp_invalidate(); RP_BLOCK(7,lv_timer_handler());
+#else
     lv_timer_handler();
+#endif
     updating = false;
   } else {
     // Used when running the loop manually from within

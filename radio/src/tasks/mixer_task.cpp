@@ -1,3 +1,6 @@
+#ifdef LIVE_RENDER_PROBE
+#include "render_probe.h"
+#endif
 /*
  * Copyright (C) EdgeTX
  *
@@ -176,7 +179,12 @@ void mixerTask()
 
       uint32_t t0 = timersGetUsTick();
 
+#ifdef LIVE_RENDER_PROBE
+      rp_mix(t0);
       DEBUG_TIMER_START(debugTimerMixer);
+#else
+      DEBUG_TIMER_START(debugTimerMixer);
+#endif
       mixerTaskLock();
 
 #if defined(BLUETOOTH) && !defined(PCBX9E)
