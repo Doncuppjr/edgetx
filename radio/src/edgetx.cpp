@@ -1844,10 +1844,6 @@ void simuMain()
 int main()
 #endif
 {
-#if defined(BENCH_ROM_DFU) && !defined(SIMU)
-  extern void benchCheckRomDfu();
-  benchCheckRomDfu();
-#endif
 #if defined(SEMIHOSTING)
   initialise_monitor_handles();
 #endif

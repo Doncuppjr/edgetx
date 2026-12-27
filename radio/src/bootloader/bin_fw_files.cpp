@@ -284,9 +284,71 @@ FlashWriteRes firmwareWriteBlock(uint32_t* progress)
     return FW_ERROR;
   }
   if (BlockCount == 0 || firmwareWritten >= FLASHSIZE - BOOTLOADER_SIZE) {
+#if defined(BENCH_NATIVE_BIN) && !defined(SIMU)
+    RTC->BKP7R = 0;
+#endif
     return FW_DONE;
   }
 
   return FW_IN_PROGRESS;
 }
 
+
+#if defined(BENCH_NATIVE_BIN) && !defined(SIMU)
+#include "bench_bin.h"
+#include "hal/abnormal_reboot.h"
+#include "timers_driver.h"
+#include "hal/watchdog_driver.h"
+
+// A one-shot RTC request is required. An old file alone never triggers a write.
+void benchBoot()
+{
+  benchUnlock();
+  uint32_t cmd = RTC->BKP5R;
+
+  if (cmd != BIN_CHECK && cmd != BIN_WRITE) return;
+  RTC->BKP5R = 0;
+  __DSB();
+  if (RTC->BKP5R || !WAS_RESET_BY_WATCHDOG_OR_SOFTWARE()) return;
+  WDG_ENABLE(3500);
+  pwrOn();
+  __enable_irq();
+  timersInit();
+  sdInit();
+  RTC->BKP7R = 1;
+  if (f_open(&FlashFile, BENCH_FILE, FA_READ) == FR_OK) {
+    uint32_t len = f_size(&FlashFile);
+    uint32_t crc = ~0u;
+    bool ok = len && len <= FLASHSIZE - BOOTLOADER_SIZE && !(len % BLOCK_LEN);
+    for (uint32_t pos = 0; ok && pos < len; pos += BLOCK_LEN) {
+      WDG_RESET();
+      ok = readFirmwareFile() == FR_OK && BlockCount == BLOCK_LEN &&
+           (pos || isValidBufferStart(Block_buffer));
+      crc = benchCrc(crc, Block_buffer, BLOCK_LEN);
+    }
+    if (ok && ~crc == RTC->BKP6R && f_lseek(&FlashFile, 0) == FR_OK) {
+      RTC->BKP7R = 2;
+      if (cmd == BIN_WRITE) {
+        RTC->BKP7R = 4; // remain in the physical loader if power fails
+        __DSB();
+        firmwareAddress = FIRMWARE_ADDRESS + BOOTLOADER_SIZE;
+        for (uint32_t pos = 0; pos < len; pos += BLOCK_LEN) {
+          WDG_RESET();
+          if (readFirmwareFile() != FR_OK || BlockCount != BLOCK_LEN ||
+              !flashWriteBlock()) {
+            // Remain in recovery on programming failure. Do not jump into a partial image.
+
+            f_close(&FlashFile);
+            sdDone();
+            return;
+          }
+        }
+        RTC->BKP7R = 3;
+      }
+    }
+    f_close(&FlashFile);
+  }
+  sdDone();
+  NVIC_SystemReset();
+}
+#endif

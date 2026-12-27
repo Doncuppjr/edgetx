@@ -46,7 +46,7 @@
 
 PCD_HandleTypeDef hpcd_USB_OTG;
 
-#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_ROM_DFU))
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_NATIVE_BIN))
 void usbSoftDisconnect(void)
 {
   HAL_PCD_DevDisconnect(&hpcd_USB_OTG);

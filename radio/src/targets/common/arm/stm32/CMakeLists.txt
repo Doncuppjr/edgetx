@@ -86,7 +86,6 @@ if(NOT NATIVE_BUILD)
     ${STM32_DRIVER_DIR}/timers_driver.cpp
     ${STM32_DRIVER_DIR}/diskio_spi.cpp
     ${STM32_DRIVER_DIR}/stm32_exti_driver.cpp
-    ${STM32_DRIVER_DIR}/stm32_serial_driver.cpp
     ${STM32_DRIVER_DIR}/stm32_usart_driver.cpp
     ${STM32_DRIVER_DIR}/stm32_gpio_driver.cpp
     ${STM32_DRIVER_DIR}/stm32_timer.cpp
@@ -116,6 +115,13 @@ if(NOT NATIVE_BUILD)
       ${STM32_DRIVER_DIR}/diskio_sdio.cpp
       ${STM32_DRIVER_DIR}/stm32_i2c_driver.cpp
   )
+  # The USB-only bench loader never opens a UART. Keep its interrupt
+  # handlers in the application and leave the normal loader unchanged.
+  if(BENCH_NATIVE_BIN AND CLI AND CPU_TYPE_FULL STREQUAL "STM32F407xG" AND NOT ENABLE_BOOTLOADER_DEBUG)
+    target_sources(stm32_drivers_w_dbg_fw PRIVATE ${STM32_DRIVER_DIR}/stm32_serial_driver.cpp)
+  else()
+    target_sources(stm32_drivers PRIVATE ${STM32_DRIVER_DIR}/stm32_serial_driver.cpp)
+  endif()
   add_library(stm32_drivers_w_dbg_bl OBJECT EXCLUDE_FROM_ALL
       ${STM32_DRIVER_DIR}/sdcard_spi.cpp
       ${STM32_DRIVER_DIR}/diskio_sdio.cpp
