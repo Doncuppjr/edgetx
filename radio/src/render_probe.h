@@ -9,6 +9,7 @@ uint32_t rp_task(void);
 void rp_startloop(void);
 void rp_endloop(void);
 void rp_invalidate(void);
+void rp_screen(unsigned mode,unsigned frame,int close);
 void rp_submit(void);
 void rp_irq(void);
 void rp_mix(uint32_t t);

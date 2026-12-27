@@ -38,16 +38,16 @@ extern "C" void rp_endloop(){
  if(!cur)return;
  cur->v[1]=rp_time()-beginTime;cur->v[2]=rp_task()-beginCpu;
  cur=nullptr;
- if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000)state.store(3);
+ if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);state.store(3);}
 }
 extern "C" void rp_invalidate(){
  if(!cur)return;
- if(mode==1||mode==4)lv_obj_invalidate(lv_scr_act());
+ rp_screen(mode,n,0);if(mode==1||mode==4||mode==6||mode==8)lv_obj_invalidate(lv_scr_act());
  if(mode==2){lv_area_t a={0,200,799,239};_lv_inv_area(lv_disp_get_default(),&a);}
 }
 static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
- if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'4'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull");return 0;}
+ if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels");return 0;}
  mode=argv[1][0]-'0'; state.store(1);
  for(int i=0;i<1300 && state.load()!=3;i++)vTaskDelay(pdMS_TO_TICKS(10));
  if(state.load()!=3){cliSerialPrint("Probe timeout");return 0;}

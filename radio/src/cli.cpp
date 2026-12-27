@@ -2642,12 +2642,12 @@ int cliResetGT911(const char** argv)
 #endif
 
 #ifdef LIVE_RENDER_PROBE
-#include "lvgl.h"
+#include "lvgl/lvgl.h"
 #include "render_probe.inc"
 #endif
 const CliCommand cliCommands[] = {
 #ifdef LIVE_RENDER_PROBE
-  { "probe", cliProbe, "0-4" },
+  { "probe", cliProbe, "0-8" },
 #endif
 #if defined(CLI_INPUT_INJECT)
   { "key", cliKey, "<key label> [<ms>]" },

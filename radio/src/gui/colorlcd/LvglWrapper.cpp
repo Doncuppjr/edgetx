@@ -490,3 +490,28 @@ void initLvgl()
 {
   LvglWrapper::instance();
 }
+
+#ifdef LIVE_RENDER_PROBE
+#include "view_channels.h"
+#include "quick_menu.h"
+extern "C" void rp_screen(unsigned mode,unsigned frame,int close)
+{
+  static Window* opened=nullptr;
+  auto home=ViewMain::instance();
+  if (!frame && !close) {
+    opened=nullptr;
+    if(Window::topWindow()==home){
+      if(mode==5||mode==6){
+        QuickMenu::openQuickMenu();
+        if(Window::topWindow()!=home) opened=Window::topWindow();
+      }
+      if(mode==7||mode==8) opened=new ChannelsViewMenu();
+    }
+  }
+  auto top=Window::topWindow();
+  if(close){
+    if(opened && top==opened)opened->onCancel();
+    opened=nullptr;
+  }else rp_count(38,top==home?1:(opened && top==opened?(mode<7?2:3):4));
+}
+#endif
