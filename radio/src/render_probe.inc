@@ -1,6 +1,7 @@
 #include "render_probe.h"
 #include <atomic>
 unsigned dmaProbeMode;
+static unsigned requestedDmaMode;
 uint32_t dmaStats[6];
 namespace renderprobe {
 constexpr unsigned N=300,F=60;
@@ -52,6 +53,9 @@ extern "C" void rp_startloop(){
   mc=maxgap=lastmix=busy=irqsum=irqmax=irqn=submitted=0;mingap=0xffffffff;
   for(auto &g:gaps)g=0;
   memset(stats,0,sizeof(stats));
+  // Switch at a frame boundary on the UI task, never mid-transfer from CLI.
+  memset(dmaStats,0,sizeof(dmaStats));
+  dmaProbeMode=requestedDmaMode;
   n=0;started=portGET_RUN_TIME_COUNTER_VALUE();state.store(2);
  }
  if(state.load()!=2)return;
@@ -71,15 +75,14 @@ extern "C" void rp_invalidate(){
 }
 static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
- if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels");return 0;}
+ if(!argv[1]||argv[1][0]<'0'||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix s SW, v verify, c copy, f fill");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
- memset(dmaStats,0,sizeof(dmaStats));
  switch (argv[1][1]) {
-   case 's': dmaProbeMode=1; break; // software
-   case 'v': dmaProbeMode=3; break; // check each DMA output
-   case 'f': dmaProbeMode=4; break; // fills alone
-   case 'c': dmaProbeMode=5; break; // copies alone
-   default: dmaProbeMode=2;
+   case 's': requestedDmaMode=1; break; // software
+   case 'v': requestedDmaMode=3; break; // check each DMA output
+   case 'f': requestedDmaMode=4; break; // fills alone
+   case 'c': requestedDmaMode=5; break; // copies alone
+   default: requestedDmaMode=2;
  }
  mode=argv[1][0]-'0'; state.store(1);
  for(int i=0;i<1300 && state.load()!=3;i++)vTaskDelay(pdMS_TO_TICKS(10));
