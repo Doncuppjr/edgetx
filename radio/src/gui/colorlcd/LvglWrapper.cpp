@@ -35,11 +35,17 @@
 
 LvglWrapper* LvglWrapper::_instance = nullptr;
 
+#ifdef ETX_LV96
+using lv_indev_drv_t = lv_indev_t;
+#else
 static lv_indev_drv_t touchDriver;
 static lv_indev_drv_t keyboard_drv;
 #if defined(ROTARY_ENCODER_NAVIGATION)
 static lv_indev_drv_t rotaryDriver;
+#endif
 
+#endif
+#if defined(ROTARY_ENCODER_NAVIGATION)
 static lv_indev_t* rotaryDevice = nullptr;
 #endif
 static lv_indev_t* keyboardDevice = nullptr;
@@ -395,6 +401,19 @@ static void init_lvgl_drivers()
   lcdInitDisplayDriver();
  
   // Register the driver in LVGL and save the created input device object
+#ifdef ETX_LV96
+  touchDevice = lv_indev_create();
+  lv_indev_set_type(touchDevice, LV_INDEV_TYPE_POINTER);
+  lv_indev_set_read_cb(touchDevice, touchDriverRead);
+#if defined(ROTARY_ENCODER_NAVIGATION)
+  rotaryDevice = lv_indev_create();
+  lv_indev_set_type(rotaryDevice, LV_INDEV_TYPE_ENCODER);
+  lv_indev_set_read_cb(rotaryDevice, rotaryDriverRead);
+#endif
+  keyboardDevice = lv_indev_create();
+  lv_indev_set_type(keyboardDevice, LV_INDEV_TYPE_KEYPAD);
+  lv_indev_set_read_cb(keyboardDevice, keyboardDriverRead);
+#else
   lv_indev_drv_init(&touchDriver);          /*Basic initialization*/
   touchDriver.type = LV_INDEV_TYPE_POINTER; /*See below.*/
   touchDriver.read_cb = touchDriverRead;      /*See below.*/
@@ -411,6 +430,8 @@ static void init_lvgl_drivers()
   keyboard_drv.type = LV_INDEV_TYPE_KEYPAD;
   keyboard_drv.read_cb = keyboardDriverRead;
   keyboardDevice = lv_indev_drv_register(&keyboard_drv);
+#endif
+
 }
 
 LvglWrapper::LvglWrapper()
@@ -420,7 +441,9 @@ LvglWrapper::LvglWrapper()
   static lv_theme_t theme;
 
   /* Initialize default theme */
+#ifndef ETX_LV96
   theme.disp = NULL;
+#endif
   theme.color_primary = lv_palette_main(LV_PALETTE_BLUE);
   theme.color_secondary = lv_palette_main(LV_PALETTE_RED);
   theme.font_small = LV_FONT_DEFAULT;
@@ -476,7 +499,11 @@ void LvglWrapper::run()
 
     lv_indev_t* indev = nullptr;
     while((indev = lv_indev_get_next(indev)) != nullptr) {
+#ifdef ETX_LV96
+      lv_indev_read(indev);
+#else
       lv_indev_read_timer_cb(indev->driver->read_timer);
+#endif
     }
   }
 

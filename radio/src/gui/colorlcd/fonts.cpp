@@ -357,10 +357,12 @@ void decompressFont(int idx, etxLvglFont* fonts)
   lv_font_fmt_txt_dsc_t* lvglFontDsc = (lv_font_fmt_txt_dsc_t*)next;
   next += sizeof(lv_font_fmt_txt_dsc_t);
 
+#ifndef ETX_LV96
   // 'Create' lv_font_fmt_txt_glyph_cache_t structure
   lv_font_fmt_txt_glyph_cache_t* lvglCache =
       (lv_font_fmt_txt_glyph_cache_t*)next;
   next += sizeof(lv_font_fmt_txt_glyph_cache_t);
+#endif
 
   // 'Create' lv_font_fmt_txt_kern_classes_t structure (optional)
   lv_font_fmt_txt_kern_classes_t* lvglKernClasses = nullptr;
@@ -398,7 +400,9 @@ void decompressFont(int idx, etxLvglFont* fonts)
   lvglFontDsc->kern_dsc = lvglKernClasses;
   lvglFontDsc->kern_classes = etxFont->kern_classes;
   lvglFontDsc->bitmap_format = etxFont->bitmap_format;
+#ifndef ETX_LV96
   lvglFontDsc->cache = lvglCache;
+#endif
   // Fill in other properties
   lvglFontDsc->kern_scale = etxFont->kern_scale;
   lvglFontDsc->cmap_num = etxFont->cmap_num;
@@ -430,7 +434,7 @@ void decompressFont(int idx, etxLvglFont* fonts)
     lvglCmaps[i].range_length = etxFont->cmaps[i].range_length;
     lvglCmaps[i].glyph_id_start = etxFont->cmaps[i].glyph_id_start;
     lvglCmaps[i].list_length = etxFont->cmaps[i].list_length;
-    lvglCmaps[i].type = etxFont->cmaps[i].type;
+    lvglCmaps[i].type = static_cast<decltype(lvglCmaps[i].type)>(etxFont->cmaps[i].type);
   }
 
 #if defined(ENABLE_FALLBACK)
@@ -492,5 +496,12 @@ int getTextWidth(const char* s, int len, LcdFlags flags)
   auto font = getFont(flags);
   lv_coord_t letter_space = 0;
   if (!len) len = strlen(s);
+#ifdef ETX_LV96
+  lv_text_attributes_t attr{};
+  attr.letter_space = letter_space;
+  attr.text_flags = LV_TEXT_FLAG_EXPAND;
+  return lv_text_get_width(s,len,font,&attr);
+#else
   return lv_txt_get_width(s, len, font, letter_space, LV_TEXT_FLAG_EXPAND);
+#endif
 }

@@ -327,9 +327,16 @@ StaticLZ4Image::StaticLZ4Image(Window* parent, coord_t x, coord_t y,
 
   uint32_t pixels = w * h;
   uint32_t size = (pixels + 1) & 0xFFFFFFFE;
+#ifdef ETX_LV96
+  imgData = (uint8_t*)lv_mem_alloc(size * 4);
+  if (!imgData) return;
+  uint16_t* decompData = (uint16_t*)(imgData + size*2);
+
+#else
   imgData = (uint8_t*)lv_mem_alloc(size * 3);
   uint16_t* decompData = (uint16_t*)(imgData + size);
 
+#endif
   LZ4_decompress_safe((const char*)lz4Bitmap->data, (char*)decompData,
                       lz4Bitmap->compressedSize, pixels * sizeof(uint16_t));
 
@@ -337,10 +344,17 @@ StaticLZ4Image::StaticLZ4Image(Window* parent, coord_t x, coord_t y,
   for (uint32_t i = 0; i < pixels; i += 1) {
     uint16_t c = *decompData;
     ARGB_SPLIT(c, a, r, g, b);
+#ifdef ETX_LV96
+    *dest++ = b * 17;
+    *dest++ = g * 17;
+    *dest++ = r * 17;
+    *dest++ = a * 17;
+#else
     c = RGB_JOIN(r * 2, g * 4, b * 2);
     *dest++ = c & 0xFF;
     *dest++ = c >> 8;
     *dest++ = (a * 255) / 15;
+#endif
     decompData += 1;
   }
 

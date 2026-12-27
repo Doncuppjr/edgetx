@@ -189,7 +189,12 @@ if(UI_PERF_MONITOR)
 endif()
 
 # include lvgl
-include(${RADIO_SRC_DIR}/gui/colorlcd/CMakeListsLVGL.txt)
+set(ETX_LV96_DIR "" CACHE PATH "LVGL 9.6.1 source for the native simulator (empty uses EdgeTX 8.x)")
+if(NATIVE_BUILD AND ETX_LV96_DIR)
+  include(${RADIO_SRC_DIR}/gui/colorlcd/lv96/simulator.cmake)
+else()
+  include(${RADIO_SRC_DIR}/gui/colorlcd/CMakeListsLVGL.txt)
+endif()
 
 list(TRANSFORM LVGL_SOURCES_MINIMAL PREPEND ${RADIO_SRC_DIR}/)
 list(TRANSFORM LVGL_FONT_SOURCES_MINIMAL PREPEND ${RADIO_SRC_DIR}/)

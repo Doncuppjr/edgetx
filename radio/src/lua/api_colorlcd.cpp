@@ -44,7 +44,11 @@ BitmapBuffer* luaLcdBuffer  = nullptr;
 static BitmapBuffer *rawLcdBuffer()
 {
   auto ctx = luaLcdBuffer->getDrawCtx();
+#ifdef ETX_LV96
+  if (ctx) panelDamage(ctx->draw_buf->data, &ctx->_clip_area);
+#else
   if (ctx) panelDamage(ctx->buf, ctx->clip_area);
+#endif
   return luaLcdBuffer;
 }
 

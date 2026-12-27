@@ -53,7 +53,6 @@ static const lv_obj_class_t checkbox_class = {
     .base_class = &lv_checkbox_class,
     .constructor_cb = checkbox_constructor,
     .destructor_cb = nullptr,
-    .user_data = nullptr,
     .event_cb = nullptr,
     .width_def = 25,
     .height_def = 25,

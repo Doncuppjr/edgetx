@@ -44,9 +44,13 @@ char* get_lvgl_mem(int nbytes)
 pixel_t LCD_FIRST_FRAME_BUFFER[DISPLAY_BUFFER_SIZE] __SDRAM __ALIGNED(64);
 pixel_t LCD_SECOND_FRAME_BUFFER[DISPLAY_BUFFER_SIZE] __SDRAM __ALIGNED(64);
 
+#ifdef ETX_LV96
+static lv_display_t* disp_drv;
+#else
 static lv_disp_draw_buf_t disp_buf;
 static lv_disp_drv_t disp_drv;
 
+#endif
 // Call backs
 static void (*lcd_flush_cb)(lv_disp_drv_t*, uint16_t* buffer,
                             const rect_t& area) = nullptr;
@@ -65,16 +69,26 @@ void lcdSetWaitCb(void (*cb)(lv_disp_drv_t*)) { lcd_wait_cb = cb; }
 
 extern "C" void lcdFlushed()
 {
+#ifdef ETX_LV96
+  lv_display_flush_ready(disp_drv);
+#else
   lv_disp_flush_ready(&disp_drv);
+#endif
 }
 
 void lcdRefresh() {}
 
 static void flushLcd(lv_disp_drv_t* disp_drv, const lv_area_t* area,
+#ifdef ETX_LV96
+                     uint8_t* color_p)
+{
+  if (!lv_display_flush_is_last(disp_drv)) {
+#else
                      lv_color_t* color_p)
 {
   // we're only interested in the last flush in direct mode
   if (disp_drv->direct_mode && !lv_disp_flush_is_last(disp_drv)) {
+#endif
     lv_disp_flush_ready(disp_drv);
     return;
   }
@@ -153,6 +167,13 @@ static void clear_frame_buffers()
 
 static void init_lvgl_disp_drv()
 {
+#ifdef ETX_LV96
+  disp_drv = lv_display_create(LCD_W,LCD_H);
+  lv_display_set_color_format(disp_drv, LV_COLOR_FORMAT_RGB565);
+  lv_display_set_buffers(disp_drv, LCD_FIRST_FRAME_BUFFER, LCD_SECOND_FRAME_BUFFER,
+                         sizeof(LCD_FIRST_FRAME_BUFFER), LV_DISPLAY_RENDER_MODE_DIRECT);
+  lv_display_set_flush_cb(disp_drv, flushLcd);
+#else
   int direct_mode = 1;
 #if LCD_VERTICAL_INVERT
 #if defined(RADIO_F16)
@@ -178,6 +199,8 @@ static void init_lvgl_disp_drv()
   disp_drv.hor_res = LCD_W; /*Set the horizontal resolution in pixels*/
   disp_drv.ver_res = LCD_H; /*Set the vertical resolution in pixels*/
   disp_drv.direct_mode = direct_mode;
+#endif
+
 }
 
 #if defined(ETX_LVGL_DMA2D) && !LV_USE_GPU_STM32_DMA2D && LV_COLOR_DEPTH == 16 && !LV_COLOR_16_SWAP
@@ -217,7 +240,9 @@ void lcdInitDisplayDriver()
   init_lvgl_disp_drv();
 
   // Register the driver and save the created display object
+#ifndef ETX_LV96
   lv_disp_drv_register(&disp_drv);
+#endif
 #if defined(ETX_PANEL_COPY) || defined(ETX_DMA_BLEND)
   if (!disp_drv.screen_transp && !disp_drv.set_px_cb &&
       disp_drv.draw_ctx_init == lv_draw_sw_init_ctx) {

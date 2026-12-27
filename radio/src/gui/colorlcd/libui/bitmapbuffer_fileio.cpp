@@ -158,6 +158,59 @@ BitmapBuffer *BitmapBuffer::loadBitmap(const char *filename, BitmapFormats fmt)
 
 //-----------------------------------------------------------------------------
 
+#ifdef ETX_LV96
+static lv_result_t decoder_info(lv_image_decoder_t*, lv_image_decoder_dsc_t* dsc,
+                                lv_image_header_t* header)
+{
+  if (dsc->src_type != LV_IMAGE_SRC_FILE) return LV_RESULT_INVALID;
+  FIL file;
+  if (f_open(&file, (const char*)dsc->src + 1, FA_READ) != FR_OK) return LV_RESULT_INVALID;
+  int w,h,n;
+  int ok = stbi_info_from_callbacks(&stbCallbacks,&file,&w,&h,&n);
+  f_close(&file);
+  if (!ok || w<=0 || h<=0 || w>65535 || h>65535) return LV_RESULT_INVALID;
+  header->magic = LV_IMAGE_HEADER_MAGIC;
+  header->w = w;
+  header->h = h;
+  header->cf = LV_COLOR_FORMAT_ARGB8888;
+  header->stride = 4*w;
+  return LV_RESULT_OK;
+}
+
+static lv_result_t decoder_open(lv_image_decoder_t*, lv_image_decoder_dsc_t* dsc)
+{
+  if (dsc->src_type != LV_IMAGE_SRC_FILE) return LV_RESULT_INVALID;
+  FIL file;
+  if (f_open(&file, (const char*)dsc->src + 1, FA_READ) != FR_OK) return LV_RESULT_INVALID;
+  int w,h,n;
+  auto img = stbi_load_from_callbacks(&stbCallbacks,&file,&w,&h,&n,4);
+  f_close(&file);
+  if (!img) return LV_RESULT_INVALID;
+  auto buf = lv_draw_buf_create(w,h,LV_COLOR_FORMAT_ARGB8888,0);
+  if (buf) {
+    for (int y=0;y<h;++y) {
+      auto dst = buf->data+y*buf->header.stride;
+      for (int x=0;x<w;++x) {
+        auto src=img+4*(y*w+x);
+        *dst++=src[2]; *dst++=src[1]; *dst++=src[0]; *dst++=src[3];
+      }
+    }
+  }
+  stbi_image_free(img);
+  dsc->decoded=buf;
+  return buf ? LV_RESULT_OK : LV_RESULT_INVALID;
+}
+static void decoder_close(lv_image_decoder_t*,lv_image_decoder_dsc_t* dsc)
+{
+  if (dsc->decoded) lv_draw_buf_destroy(const_cast<lv_draw_buf_t*>(dsc->decoded));
+  dsc->decoded=nullptr;
+}
+#define lv_img_decoder_t lv_image_decoder_t
+#define lv_img_decoder_create lv_image_decoder_create
+#define lv_img_decoder_set_info_cb lv_image_decoder_set_info_cb
+#define lv_img_decoder_set_open_cb lv_image_decoder_set_open_cb
+#define lv_img_decoder_set_close_cb lv_image_decoder_set_close_cb
+#else
 static lv_res_t decoder_info(struct _lv_img_decoder_t *decoder, const void *src,
                              lv_img_header_t *header)
 {
@@ -281,6 +334,7 @@ static void decoder_close(lv_img_decoder_t *decoder, lv_img_decoder_dsc_t *dsc)
   }
 }
 
+#endif
 /**
  * Register the STB decoder functions in LVGL
  */

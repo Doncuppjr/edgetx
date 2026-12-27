@@ -54,7 +54,7 @@ void lcdRefresh()
 
 #include <lvgl/lvgl.h>
 
-#if LCD_VERTICAL_INVERT
+#if LCD_VERTICAL_INVERT && !defined(ETX_LV96)
 static pixel_t _LCD_BUF1[DISPLAY_BUFFER_SIZE] __SDRAM;
 static pixel_t _LCD_BUF2[DISPLAY_BUFFER_SIZE] __SDRAM;
 
@@ -99,7 +99,7 @@ pixel_t* simuLcdBuf = nullptr;
 
 static void simuRefreshLcd(lv_disp_drv_t * disp_drv, uint16_t *buffer, const rect_t& copy_area)
 {
-#if !LCD_VERTICAL_INVERT // rename into "Use direct mode" ???
+#if defined(ETX_LV96) || !LCD_VERTICAL_INVERT // rename into "Use direct mode" ???
   // Direct mode: driver flush is called on final LVGL flush
 
   // simply set LVGL's buffer as our current frame buffer
@@ -163,7 +163,7 @@ void lcdSetInitalFrameBuffer(void*) {}
 
 void lcdInit()
 {
-#if LCD_VERTICAL_INVERT
+#if LCD_VERTICAL_INVERT && !defined(ETX_LV96)
   memset(_LCD_BUF1, 0, sizeof(_LCD_BUF1));
   memset(_LCD_BUF2, 0, sizeof(_LCD_BUF2));
 #endif

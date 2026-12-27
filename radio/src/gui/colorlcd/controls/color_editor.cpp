@@ -144,9 +144,16 @@ class ColorBar : public FormField
 
   static void draw_end(lv_event_t* e)
   {
+#ifdef ETX_LV96
+    lv_area_t coords;
+    lv_obj_get_coords(lv_event_get_target(e), &coords);
+    lv_obj_draw_part_dsc_t part{lv_event_get_layer(e), &coords};
+    auto dsc = &part;
+#else
     lv_obj_draw_part_dsc_t* dsc = lv_event_get_draw_part_dsc(e);
     if (dsc->type != LV_OBJ_DRAW_PART_RECTANGLE) return;
 
+#endif
     lv_obj_t* obj = lv_event_get_target(e);
     ColorBar* bar = (ColorBar*)lv_obj_get_user_data(obj);
     if (!bar) return;
