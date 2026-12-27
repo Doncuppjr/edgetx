@@ -35,7 +35,9 @@ Keep the installed loader and physical trim-button recovery available.
    for normal distribution. The Release helper is
    `bash ~/tx15-bridge/lvbench/bin.sh X7:GX12`. Require a fresh
    `PASS X7:GX12` and verify the embedded revision against the intended commit.
-   A stale CMake stamp or a previous BIN can survive a failed build.
+   Keep the warm tree. Git ref changes refresh the ARM stamp, and bin.sh
+   checks HEAD, stamp.h and the embedded GX12 CLI revision before PASS.
+   A failed build can leave an old BIN on disk. Never deploy it.
    Take `~/tx15-bridge/lvbench/binboards/X7:GX12/arm-none-eabi/firmware.bin`,
    record the full commit and SHA-256, and transfer that exact full BIN and
    manifest to AiPal. Reject images missing ETXBIN1, bput, binfo, set bench,
