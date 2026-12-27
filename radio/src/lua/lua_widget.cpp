@@ -20,7 +20,7 @@
  */
 
 #include "lua_widget.h"
-#include "lcd.h"
+#include "edgetx.h"
 #ifdef LIVE_RENDER_PROBE
 #include "render_probe.h"
 #endif
