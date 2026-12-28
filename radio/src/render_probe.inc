@@ -253,7 +253,7 @@ static int cliProbe(const char **argv){
  if(state.load()==3 && argv[1][1]=='r')goto dump;
  requestedOverdraw=argv[1][1]=='p'?4:argv[1][1]=='s'?0:argv[1][1]=='w'?1:argv[1][1]=='t'?2:3;
 #ifdef ETX_WIDGET_TEXT_PROBE
- requestedCache=argv[1][1]=='n'?0:argv[1][1]=='j'?2:1;
+ requestedCache=argv[1][1]=='n'?0:argv[1][1]=='j'?2:argv[1][1]=='l'?3:1;
 #endif
  requestedStock=argv[1][1]=='q' || argv[1][1]=='y';
  switch (argv[1][1]) {

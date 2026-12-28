@@ -426,6 +426,9 @@ void BitmapBuffer::drawSolidFilledRect(coord_t x, coord_t y, coord_t w,
   drawFilledRect(x, y, w, h, SOLID, flags, 0);
 }
 
+#ifdef ETX_WIDGET_TEXT_PROBE
+#include "widget_text.inc"
+#endif
 void BitmapBuffer::drawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h,
                                   uint8_t pat, LcdFlags flags, uint8_t opacity)
 {
@@ -465,6 +468,9 @@ void BitmapBuffer::drawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h,
   };
 
   if (draw_ctx) {
+#if defined(ETX_WIDGET_TEXT_PROBE) && defined(ETX_LV96)
+    if (widgetText::fill(draw_ctx, coords, rect_dsc)) return;
+#endif
     lv_draw_rect(draw_ctx, &rect_dsc, &coords);
   }
 #if !defined(BOOT)
@@ -475,9 +481,6 @@ void BitmapBuffer::drawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h,
 #endif
 }
 
-#ifdef ETX_WIDGET_TEXT_PROBE
-#include "widget_text.inc"
-#endif
 coord_t BitmapBuffer::drawSizedText(coord_t x, coord_t y, const char *s,
                                     uint8_t len, LcdFlags flags)
 {
