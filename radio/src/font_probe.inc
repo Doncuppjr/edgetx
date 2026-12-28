@@ -1,3 +1,6 @@
+#ifdef FONT_PROBE_PAIR
+#include "font_pair.inc"
+#else
 #include "gui/colorlcd/lv96/font_inflate.h"
 
 namespace fontprobe {
@@ -5,7 +8,7 @@ struct Asset {
   const uint8_t* data;
   unsigned bytes, size, prefix, crc, tail;
 };
-#include "font_assets.inc"
+#include FONT_PROBE_DATA
 
 // Keep the delta-coded prefix and a complete 32 KiB DEFLATE history.
 // This replaces only the destination indexing, not the decoder.
@@ -107,3 +110,4 @@ static int cliFonts(const char **argv)
   }
   return 0;
 }
+#endif

@@ -11,6 +11,10 @@ sys.path.insert(0, str(root / 'gui/colorlcd/lv96'))
 from pack_font import repack
 
 language, dest = sys.argv[1:]
+if len(language) == 3:
+    from font_pair import generate
+    generate(root, language, dest, repack)
+    sys.exit()
 parts = []
 rows = []
 for idx, name in enumerate(['bold_STD', 'XXS', 'XS', 'L', 'bold_XL']):

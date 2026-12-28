@@ -3204,7 +3204,11 @@ const CliCommand cliCommands[] = {
 #elif defined(BENCH_NATIVE_BIN)
 #ifdef MONO_RENDER_PROBE
 #ifdef F4_FONT_PROBE
+#ifdef FONT_PROBE_PAIR
+  { "fonts", cliFonts, "check|run|idle|lz4" },
+#else
   { "fonts", cliFonts, "check|run|idle" },
+#endif
 #endif
   { "mono", cliMono, "start|diff|read" },
 #endif

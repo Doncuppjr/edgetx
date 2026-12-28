@@ -721,15 +721,20 @@ if(ETX_RADIO_LV96)
 endif()
 include(render_probe.cmake)
 set(F4_FONT_LANGUAGE "" CACHE STRING "Optional F407 font timing set (CN, TW, JP)")
-if(F4_FONT_LANGUAGE MATCHES "^(CN|TW|JP)$" AND MONO_RENDER_PROBE AND
+if(F4_FONT_LANGUAGE MATCHES "^(CN|TW|JP)[AB]?$" AND MONO_RENDER_PROBE AND
    BENCH_NATIVE_BIN AND CLI AND CPU_TYPE_FULL STREQUAL "STM32F407xG" AND
    LCD_DRIVER STREQUAL "lcd_driver_spi.cpp" AND NOT SIMU)
-  set(assets "${CMAKE_CURRENT_BINARY_DIR}/font_assets.inc")
+  set(assets "${CMAKE_CURRENT_BINARY_DIR}/font_assets_${F4_FONT_LANGUAGE}.inc")
+  set_property(SOURCE cli.cpp APPEND PROPERTY COMPILE_DEFINITIONS FONT_PROBE_DATA="font_assets_${F4_FONT_LANGUAGE}.inc")
+  if(F4_FONT_LANGUAGE MATCHES "[AB]$")
+    target_sources(firmware PRIVATE thirdparty/lz4/lz4.c)
+    target_compile_definitions(firmware PRIVATE FONT_PROBE_PAIR)
+  endif()
   file(GLOB font_inputs CONFIGURE_DEPENDS "${RADIO_SRC_DIR}/fonts/lvgl/std/lv_font_*.c")
   add_custom_command(OUTPUT "${assets}"
     COMMAND "${Python3_EXECUTABLE}" -B "${RADIO_SRC_DIR}/font_probe.py"
             "${F4_FONT_LANGUAGE}" "${assets}"
-    DEPENDS font_probe.py gui/colorlcd/lv96/pack_font.py ${font_inputs} VERBATIM)
+    DEPENDS font_probe.py font_pair.py gui/colorlcd/lv96/pack_font.py ${font_inputs} VERBATIM)
   target_sources(firmware PRIVATE "${assets}")
   target_compile_definitions(firmware PRIVATE F4_FONT_PROBE)
 endif()
