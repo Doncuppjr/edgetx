@@ -213,6 +213,12 @@ static int probeRow(const char *arg)
 
 static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
+#ifdef ETX_WIDGET_TEXT_PROBE
+ if (argv[1] && !strcmp(argv[1],"period")) {
+   cliSerialPrint("Mixer period %u us", unsigned(getMixerSchedulerPeriod()));
+   return 0;
+ }
+#endif
  if (argv[1] && !strcmp(argv[1],"version")) {
    cliSerialPrint("render " GIT_STR " LVGL %u.%u.%u", LVGL_VERSION_MAJOR,
                   LVGL_VERSION_MINOR, LVGL_VERSION_PATCH);
