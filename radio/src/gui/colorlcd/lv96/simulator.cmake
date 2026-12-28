@@ -33,7 +33,7 @@ foreach(path ${refresh_source} core/lv_obj_scroll.c core/lv_obj.c core/lv_obj_st
 endforeach()
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${port_dir}/port.py"
   "${ETX_LV96_DIR}/src" "${port_out}" COMMAND_ERROR_IS_FATAL ANY)
-if(ETX_F429_PORT)
+if(ETX_RADIO_LV96)
   option(ETX_LV96_SIZE "Use the radio compiler size policy for LVGL instead of -O3" OFF)
   option(ETX_LV96_MIXED "Optimize only hot LVGL drawing files for speed" ON)
   if(ETX_LV96_FAST)

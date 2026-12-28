@@ -160,7 +160,13 @@ extern "C" void rp_endloop(){
 extern "C" void rp_invalidate(){
  if(!cur)return;
  rp_screen(mode,n,0);if(mode==1||mode==4||mode==6||mode==8)lv_obj_invalidate(lv_scr_act());
- if(mode==2){lv_area_t a={0,200,799,239};_lv_inv_area(lv_disp_get_default(),&a);}
+ if(mode==2){lv_area_t a={0,200,799,239};
+#ifdef ETX_LV96
+   lv_inv_area(lv_display_get_default(), &a);
+#else
+   _lv_inv_area(lv_disp_get_default(), &a);
+#endif
+ }
 }
 // Read the most recently submitted RGB565 scanline outside timed runs.
 static int probeRow(const char *arg)

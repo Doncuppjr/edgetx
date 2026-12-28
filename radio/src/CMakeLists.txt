@@ -686,10 +686,10 @@ if(BOOTLOADER)
 endif()
 
 add_executable(firmware ${SRC})
-if(ETX_F429_PORT)
+if(ETX_RADIO_LV96)
   foreach(app_target firmware board)
     target_include_directories(${app_target} BEFORE PRIVATE "${port_dir}" "${ETX_LV96_DIR}")
-    target_compile_definitions(${app_target} PRIVATE ${port_defs} LV_MEM_SIZE=2097152
+    target_compile_definitions(${app_target} PRIVATE ${port_defs} LV_MEM_SIZE=${etx_lv_pool}
       LV_MEM_POOL_INCLUDE="etx_pool.h" LV_MEM_POOL_ALLOC=get_lvgl_mem)
   endforeach()
 endif()
