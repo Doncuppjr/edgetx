@@ -47,6 +47,7 @@ class Layer
 
   static void push(Window* window);
   static void pop(Window* window);
+  static void resetGroup(Window* window);
 
   static Window* back();
   static Window* walk(std::function<bool(Window* w)> check);
@@ -107,6 +108,15 @@ Window* Layer::walk(std::function<bool(Window* w)> check)
   return nullptr;
 }
 
+void Layer::resetGroup(Window* window)
+{
+  for (auto layer = stack.crbegin(); layer != stack.crend(); layer++) {
+    if (layer->window == window) {
+      window->assignLvGroup(layer->group, true);
+    }
+  }
+}
+
 //-----------------------------------------------------------------------------
 
 std::list<Window *> Window::trash;
@@ -149,7 +159,7 @@ lv_obj_t *window_create(lv_obj_t *parent)
 
 void Window::window_event_cb(lv_event_t *e)
 {
-  Window *window = (Window *)lv_obj_get_user_data(lv_event_get_target(e));
+  Window *window = (Window *)lv_obj_get_user_data(lv_event_get_current_target(e));
   if (window)
     window->eventHandler(e);
 }
@@ -202,11 +212,11 @@ void Window::eventHandler(lv_event_t *e)
 
     } break;
     case LV_EVENT_CLICKED:
+      TRACE("CLICKED[%p] %d", this, _longPressed);
+      // Close keyboard when clicking outside edit / keyboard windows
+      if (!isEditWindow())
+        Keyboard::hideKeyboard();
       if (!_longPressed) {
-        TRACE("CLICKED[%p]", this);
-        // Close keyboard when clicking outside edit / keyboard windows
-        if (!isEditWindow())
-          Keyboard::hideKeyboard();
         onClicked();
       }
       _longPressed = false;
@@ -222,8 +232,8 @@ void Window::eventHandler(lv_event_t *e)
       if (focusHandler) focusHandler(false);
       break;
     case LV_EVENT_LONG_PRESSED:
-      TRACE("LONG PRESS[%p]", this);
       _longPressed = onLongPress();
+      TRACE("LONG PRESS[%p] %d", this, _longPressed);
       break;
     default:
       break;
@@ -260,6 +270,8 @@ void Window::delayLoader(lv_event_t* e)
   if (w && !w->loaded) {
     w->loaded = true;
     w->delayedInit();
+    // Runs mid-render (invalidations dropped): resolve layout before children draw
+    lv_obj_update_layout(w->lvobj);
   }
 }
 
@@ -327,6 +339,11 @@ void Window::assignLvGroup(lv_group_t* g, bool setDefault)
     lv_indev_set_group(indev, g);
     indev = lv_indev_get_next(indev);
   }
+}
+
+void Window::resetGroup()
+{
+  Layer::resetGroup(this);
 }
 
 void Window::setWindowFlag(WindowFlags flag)
@@ -551,6 +568,18 @@ void Window::enable(bool enabled)
   }
 }
 
+void Window::warning(bool state)
+{
+  if (!deleted() && lvobj) {
+    if (lv_obj_has_state(lvobj, ETX_STATE_WARNING) != state) {
+      if (!state)
+        lv_obj_clear_state(lvobj, ETX_STATE_WARNING);
+      else
+        lv_obj_add_state(lvobj, ETX_STATE_WARNING);
+    }
+  }
+}
+
 #if defined(HARDWARE_TOUCH)
 void Window::addBackButton()
 {
@@ -663,7 +692,10 @@ class SetupTextButton : public TextButton
       if (entry.isActive) check(entry.isActive());
       if (entry.enabled) show(entry.enabled());
     });
-    setWrap();
+
+    lv_obj_set_width(label, lv_pct(100));
+    etx_obj_add_style(label, styles->text_align_center, LV_PART_MAIN);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
   }
 
  protected:

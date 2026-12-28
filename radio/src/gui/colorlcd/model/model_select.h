@@ -32,6 +32,10 @@ bool selectModelCell(ModelCell* model);
 class ModelsPageBody;
 class ModelLayoutButton;
 
+// Stores the current model and loads 'model' (UI task); returns the
+// loadModel() error, if any. 'alarms': startup checks (throttle, switches)
+const char* modelSelectLoad(ModelCell* model, bool alarms);
+
 class ModelLabelsWindow : public Page
 {
  public:

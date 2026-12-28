@@ -194,6 +194,17 @@ void requestBenchUpdate()
 static_assert(LCD_W == 128 && LCD_H == 64, "Expected a 1 KiB monochrome display");
 #endif
 
+#if defined(STM32) && !defined(SIMU)
+// Model USB mode takes priority, falling back to the radio setting
+static uint8_t getModelUsbMode()
+{
+  uint8_t mode = g_model.usbMode == USBMODE_GLOBAL ? g_eeGeneral.USBMode
+                                                   : g_model.usbMode - 1;
+  // e.g. serial selected on a target without USB serial
+  return mode > USB_MAX_MODE ? USB_UNSELECTED_MODE : mode;
+}
+#endif
+
 void handleUsbConnection()
 {
 #if defined(STM32) && !defined(SIMU)
@@ -231,10 +242,11 @@ void handleUsbConnection()
     if (forceBenchCli) setSelectedUsbMode(USB_SERIAL_MODE);
 #endif
     if (getSelectedUsbMode() == USB_UNSELECTED_MODE) {
-      if (g_eeGeneral.USBMode == USB_UNSELECTED_MODE) {
+      uint8_t usbMode = getModelUsbMode();
+      if (usbMode == USB_UNSELECTED_MODE) {
         openUsbMenu();
       } else {
-        setSelectedUsbMode(g_eeGeneral.USBMode);
+        setSelectedUsbMode(usbMode);
       }
     }
 
@@ -480,14 +492,14 @@ void guiMain(event_t evt)
   luaDoGc(lsWidgets, false);
 #endif
 
-  DEBUG_TIMER_START(debugTimerLua);
+  PERF_START(UI_LUA);
 
 #ifdef LIVE_RENDER_PROBE
   RP_BLOCK(45,luaTask(false));
 #else
   luaTask(false);
 #endif
-  DEBUG_TIMER_STOP(debugTimerLua);
+  PERF_STOP(UI_LUA);
 
   t0 = get_tmr10ms() - t0;
   if (t0 > maxLuaDuration) {
@@ -699,7 +711,11 @@ static void systemMain()
     NVIC_SystemReset();
   }
 #endif
-  DEBUG_TIMER_START(debugTimerPerMain1);
+#if defined(CLI_INPUT_INJECT)
+  cliCheckModelRequest();
+#endif
+
+  PERF_START(UI_PERIODIC);
 
   checkSpeakerVolume();
 
@@ -722,7 +738,7 @@ static void systemMain()
 
   checkTrainerSettings();
   periodicTick();
-  DEBUG_TIMER_STOP(debugTimerPerMain1);
+  PERF_STOP(UI_PERIODIC);
 
   checkBacklight();
 #if defined(STATUS_LED_COLORS)
@@ -807,13 +823,10 @@ static void uiMain()
   bindButtonHandler(evt);
 #endif
 
-  if (radioGFEnabled())
-    evalUIFunctions(g_eeGeneral.customFn, globalFunctionsContext);
-  if (modelSFEnabled())
-    evalUIFunctions(g_model.customFn, modelFunctionsContext);
+  evalUISpecialFunctions(true);
 
 #if defined(GUI)
-  DEBUG_TIMER_START(debugTimerGuiMain);
+  PERF_START(UI_GUI);
 #if defined(COLORLCD)
 
   // Radio specific UI actions
@@ -834,7 +847,7 @@ static void uiMain()
   if (mono::current) mono::current->gui = timersGetUsTick() - tGui;
 #endif
 #endif
-  DEBUG_TIMER_STOP(debugTimerGuiMain);
+  PERF_STOP(UI_GUI);
 #endif
 
 #if defined(PCBX9E) && !defined(SIMU)

@@ -174,23 +174,23 @@ class OutputLineButton : public ListLineButton
     }
 
     char s[32];
-    getValueOrGVarString(s, sizeof(s), output->min, PREC1,
-                         nullptr, -LIMITS_MIN_MAX_OFFSET, true);
+    getLimitNumString(s, sizeof(s), output->min, PREC1,
+                         -LIMITS_MIN_MAX_OFFSET, true);
 #ifdef ETX_LV96
     if (fields) fields->low = s;
     else
 #endif
       lv_label_set_text(min, s);
 
-    getValueOrGVarString(s, sizeof(s), output->max, PREC1,
-                         nullptr, +LIMITS_MIN_MAX_OFFSET, true);
+    getLimitNumString(s, sizeof(s), output->max, PREC1,
+                         +LIMITS_MIN_MAX_OFFSET, true);
 #ifdef ETX_LV96
     if (fields) fields->high = s;
     else
 #endif
       lv_label_set_text(max, s);
 
-    getValueOrGVarString(s, sizeof(s), output->offset, PREC1, nullptr, 0, true);
+    getLimitNumString(s, sizeof(s), output->offset, PREC1, 0, true);
 #ifdef ETX_LV96
     if (fields) fields->offset = s;
     else
@@ -209,6 +209,7 @@ class OutputLineButton : public ListLineButton
                           output->symetrical ? " =" : CHAR_DELTA);
 
     curve->show(output->curve);
+    warning(output->curve && !isCurveUsed(abs(output->curve) - 1));
   }
 
   static LAYOUT_SIZE_SCALED(CH_LINE_H, 32, 50)

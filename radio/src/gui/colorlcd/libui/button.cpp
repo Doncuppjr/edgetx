@@ -107,6 +107,11 @@ void ButtonBase::setCheckHandler(std::function<void(void)> handler)
   if (checkHandler) checkHandler();
 }
 
+void ButtonBase::setPressHandler(std::function<uint8_t(void)> handler)
+{
+  pressHandler = std::move(handler);
+}
+
 //-----------------------------------------------------------------------------
 
 TextButton::TextButton(Window* parent, const rect_t& rect, std::string text,
@@ -127,6 +132,11 @@ void TextButton::setText(std::string value)
   }
 }
 
+void TextButton::setFont(FontIndex font)
+{
+  etx_font(label, font);
+}
+
 //-----------------------------------------------------------------------------
 
 IconButton::IconButton(Window* parent, EdgeTxIcon icon, coord_t x, coord_t y,
@@ -135,7 +145,7 @@ IconButton::IconButton(Window* parent, EdgeTxIcon icon, coord_t x, coord_t y,
 {
   padAll(PAD_ZERO);
   iconImage = new StaticIcon(this, 0, 0, icon, COLOR_THEME_SECONDARY1_INDEX);
-  iconImage->center(EdgeTxStyles::UI_ELEMENT_HEIGHT - 4, EdgeTxStyles::UI_ELEMENT_HEIGHT - 4);
+  iconImage->center(EdgeTxStyles::UI_ELEMENT_HEIGHT - PAD_BORDER * 2, EdgeTxStyles::UI_ELEMENT_HEIGHT - PAD_BORDER * 2);
 }
 
 void IconButton::setIcon(EdgeTxIcon icon) { iconImage->setIcon(icon); }
@@ -172,4 +182,17 @@ bool MomentaryButton::customEventHandler(lv_event_code_t code, lv_event_t *e)
     default:
       return false;
   };
+}
+
+void MomentaryButton::setText(std::string value)
+{
+    if (value != text) {
+        text = std::move(value);
+        lv_label_set_text(label, text.c_str());
+    }
+}
+
+void MomentaryButton::setFont(FontIndex font)
+{
+    etx_font(label, font);
 }

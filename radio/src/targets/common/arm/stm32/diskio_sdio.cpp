@@ -35,7 +35,6 @@
 #include "os/task.h"
 #endif
 
-
 #if defined(STORAGE_USE_SDIO)
 
 // #include "delays_driver.h"
@@ -255,8 +254,10 @@ static void _sd_sdio_clk_enable(SD_SDIO_TypeDef* periph)
 #if defined(SDMMC1)
   if (periph == SDMMC1) {
     __HAL_RCC_SDMMC1_CLK_ENABLE();
+#if defined(SDMMC2)
   } else if(periph == SDMMC2) {
     __HAL_RCC_SDMMC2_CLK_ENABLE();
+#endif
   }
 #else
   (void)periph;
@@ -597,10 +598,11 @@ static HAL_StatusTypeDef sdio_start_read_dma(BYTE* buff, DWORD sector, UINT coun
 static DRESULT _read_dma(BYTE* buff, DWORD sector, UINT count)
 {
   sdio_dma_begin();
-#if __CORTEX_M >= 0x07
+#if __CORTEX_M >= 0x07 && !defined(STM32H5)
   SCB_CleanInvalidateDCache_by_Addr(buff, count * 512);
 #endif
   if (sdio_start_read_dma(buff, sector, count) != HAL_OK) {
+    TRACE("SD ReadBlocks failed (s:%u/c:%u)", sector, (uint32_t)count);
     sdio_cancel_dma();
     return RES_ERROR;
   }
@@ -642,7 +644,7 @@ static DRESULT sdio_read(BYTE lun, BYTE * buff, DWORD sector, UINT count)
 
 static DRESULT _write_dma(const BYTE *buff, DWORD sector, UINT count)
 {
-#if __CORTEX_M >= 0x07
+#if __CORTEX_M >= 0x07 && !defined(STM32H5)
   SCB_CleanDCache_by_Addr((void *)buff, count * 512);
 #endif
   sdio_dma_begin();
