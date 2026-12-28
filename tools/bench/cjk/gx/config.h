@@ -1,0 +1,10 @@
+#define LV_CONF_SKIP 1
+#define LV_COLOR_DEPTH 16
+#define LV_MEM_SIZE (40*1024)
+#define LV_ATTRIBUTE_LARGE_RAM_ARRAY __attribute__((section(".ram"),aligned(8)))
+#define LV_USE_LOG 0
+#define LV_FONT_MONTSERRAT_14 1
+#define LV_USE_THEME_DEFAULT 0
+#define LV_USE_THEME_BASIC 0
+#define LV_USE_THEME_MONO 0
+#define LV_USE_FONT_COMPRESSED 1

@@ -1,0 +1,9 @@
+set -eu
+cd "$(dirname "$0")"
+p=$1;l=$2
+: "${v:?set LVGL directory}"
+z=$p/$l
+cmake -S $p/src -B $z -GNinja -DCMAKE_BUILD_TYPE=Release -DLUA=ON -DPython3_EXECUTABLE="$(which python)" -DETX_LV96_DIR="$v" -DPCB=X10 -DPCBREV=TX16S -DETX_LV96_F429=ON -DETX_LV96_COMPACT=ON -DETX_FONT_DEFLATE=$([[ $p == deflate ]] && echo ON || echo OFF) -DTRANSLATIONS=$l
+cmake --build $z --target firmware -j6
+stat -c '%s bytes' $z/arm-none-eabi/firmware.bin
+echo PASS

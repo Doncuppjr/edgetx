@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Run from a fresh scratch directory. Only modify private copies.
+: "${SOURCE:?point to a clean initialized migration checkout}"
+test "$(git -C "$SOURCE" rev-parse HEAD)" = 46009f1ee77f33ed5d5a59db88686f597442a46e
+test -z "$(git -C "$SOURCE" status --porcelain)"
+g=radio/src/gui/colorlcd/lv96
+for p in stock std all deflate;do
+ mkdir "$p";cp -a "$SOURCE" "$p/src"
+ if [[ $p != deflate ]];then : >"$p/src/$g/compact.cmake";fi
+ if [[ $p == std || $p == all ]];then
+ sed -i 's/set(port_defs ETX_LV96 /set(port_defs LV_USE_FONT_COMPRESSED=1 ETX_LV96 /' "$p/src/$g/simulator.cmake"
+ fi
+done
+python gen.py
+python bare.py
+python samples.py
+bash verify

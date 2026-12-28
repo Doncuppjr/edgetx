@@ -1,0 +1,31 @@
+set -eu
+t=$v/src/font/fmt_txt/lv_font_fmt_txt.c
+( echo '#include <stdlib.h>'
+sed -n '9,12p;42,49p;60,70p' "$t"
+cat <<'C'
+static lv_font_fmt_rle_t font_rle;
+#undef lv_draw_buf_width_to_stride
+#define lv_draw_buf_width_to_stride(w,f) (w)
+#undef lv_malloc
+#undef lv_free
+#define lv_malloc malloc
+#define lv_free free
+C
+sed -n '491,702p' "$t"
+echo 'void run(const uint8_t *p,int n,uint8_t *o,int w,int h){decompress(p,n,o,w,h,4,false);}'
+)>verify.c
+gcc -shared -fPIC -O2 -DLV_CONF_SKIP -DLV_USE_FONT_COMPRESSED=1 -I"$(dirname "$t")" verify.c -o verify.so
+python - <<'PY'
+import ctypes as c,pickle
+lib=c.CDLL('./verify.so')
+n=0
+for lang in pickle.load(open('data','rb')):
+ for f in lang:
+  for w,h,b,r in f[1:]:
+   if not w*h:continue
+   a=c.create_string_buffer(w*h)
+   lib.run(r,len(r),a,w,h)
+   assert a.raw==bytes(17*int(i,16) for i in b.hex()[:w*h]),(n,w,h)
+   n+=1
+print(n,'passed')
+PY

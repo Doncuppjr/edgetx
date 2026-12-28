@@ -6,6 +6,12 @@ Disconnect actuators and receivers, back up the SD card and settings, use
 stable power and retain physical bootloader recovery. Do not fly this build.
 The capture scripts never install firmware. The two update helpers below do.
 
+## CJK flash and rendering comparison
+
+[Compare five font layouts on the Mk2 and replay the GX12 F407 rendering captures](cjk/README.md).
+From this branch, run `(cd tools/bench/cjk && python3 report.py)` with standard Python and no hardware.
+The [paired decode test](#gx12-paired-lz4-and-deflate-benchmark) measures first-use time separately.
+
 ## Build on Linux
 
 Use the normal EdgeTX build environment with Git submodules, CMake, Ninja,
