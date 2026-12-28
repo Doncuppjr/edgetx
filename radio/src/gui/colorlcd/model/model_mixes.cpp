@@ -31,6 +31,8 @@
 #include "mixes.h"
 #include "toggleswitch.h"
 
+#include "row_draw.h"
+
 #define SET_DIRTY()     storageDirty(EE_MODEL)
 
 class MixLineButton : public InputMixButtonBase
@@ -45,8 +47,32 @@ class MixLineButton : public InputMixButtonBase
     delayLoad();
   }
 
+#ifdef ETX_LV96
+  struct Fields {
+    std::string weight, source, options;
+    bool smallWeight, smallSource, smallOptions;
+  };
+  std::unique_ptr<Fields> fields;
+  void drawFields(lv_event_t* e)
+  {
+    RowDrawing row(e, lvobj);
+    auto font = [](bool small) { return getFont(small ? FONT(XS) : FONT(STD)); };
+    row.field(fields->weight, WGT_X, WGT_Y, WGT_W, WGT_H, font(fields->smallWeight));
+    row.field(fields->source, SRC_X, SRC_Y, SRC_W, SRC_H, font(fields->smallSource));
+    row.field(fields->options, OPT_X, OPT_Y, OPT_W, OPT_H, font(fields->smallOptions));
+  }
+#endif
+
   void delayedInit() override
   {
+#ifdef ETX_LV96
+    if (useRowDrawing()) {
+      fields.reset(new Fields{});
+      lv_obj_add_event_cb(lvobj, [](lv_event_t* e) {
+        static_cast<MixLineButton*>(lv_event_get_user_data(e))->drawFields(e);
+      }, LV_EVENT_DRAW_MAIN, this);
+    }
+#endif
     // Add multiplex icon
     mplex = new StaticIcon(this, 0, 0, ICON_MPLEX_ADD, COLOR_THEME_SECONDARY1_INDEX);
     // Position multiplex icon to the left of the parent mix line
@@ -61,8 +87,7 @@ class MixLineButton : public InputMixButtonBase
     check(isActive());
 
     const MixData& line = g_model.mixData[index];
-    setWeight(line.weight, MIX_WEIGHT_MIN, MIX_WEIGHT_MAX);
-    setSource(line.srcRaw);
+
 
     char tmp_str[64];
     char *s = tmp_str;
@@ -83,7 +108,24 @@ class MixLineButton : public InputMixButtonBase
       getCurveRefString(s, sizeof(tmp_str) - (s - tmp_str), line.curve);
     }
 
-    setOpts(tmp_str);
+#ifdef ETX_LV96
+    if (fields) {
+      char buf[32];
+      getValueOrSrcVarString(buf, sizeof(buf), line.weight, 0, "%");
+      fields->weight = buf;
+      fields->source = getSourceString(line.srcRaw);
+      fields->options = tmp_str;
+      fields->smallWeight = getTextWidth(buf, 0, FONT(STD)) > WGT_W;
+      fields->smallSource = getTextWidth(fields->source.c_str(), 0, FONT(STD)) > SRC_W;
+      fields->smallOptions = getTextWidth(tmp_str, 0, FONT(STD)) > OPT_W;
+      lv_obj_invalidate(lvobj);
+    } else
+#endif
+    {
+      setWeight(line.weight, MIX_WEIGHT_MIN, MIX_WEIGHT_MAX);
+      setSource(line.srcRaw);
+      setOpts(tmp_str);
+    }
 
     if (mplex)
        mplex->setIcon((EdgeTxIcon)(ICON_MPLEX_ADD + line.mltpx));

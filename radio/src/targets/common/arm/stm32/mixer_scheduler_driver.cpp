@@ -85,8 +85,14 @@ void mixerSchedulerSoftTrigger() {
   MIXER_SCHEDULER_TIMER->EGR = TIM_EGR_UG; 
 }
 
+#ifdef LIVE_RENDER_PROBE
+volatile uint32_t probeIrqPhase;
+#endif
 extern "C" void MIXER_SCHEDULER_TIMER_IRQHandler(void)
 {
+#ifdef LIVE_RENDER_PROBE
+  probeIrqPhase = MIXER_SCHEDULER_TIMER->CNT;
+#endif
   MIXER_SCHEDULER_TIMER->SR &= ~TIM_SR_UIF; // clear flag
   mixerSchedulerDisableTrigger();
 

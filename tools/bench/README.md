@@ -185,3 +185,62 @@ include total, home, changed pixels, pages and pages sent. Compare with
 have one fewer field). Font runs verify checksums and report five D rows.
 For each M line use the sample count and interval sum to calculate the
 mean and retain the extrema. Compare with idle on the same radio.
+
+## Mk3 full UI sweep and scheduler timing
+
+Build the two ELRS profiles above. The helper sets BENCH_MIXER_ITCM off
+for 8.4 and on for 9.6. To isolate placement, build the 9.6 profile again
+in a fresh directory with -DBENCH_MIXER_ITCM=OFF. Check the ARM cache
+and the .iram section of firmware.map. The measured 9.6 image moved
+7,032 bytes of scheduler, mixer task and FreeRTOS code into H750 ITCM.
+The existing startup copy loads it. No interrupt priorities change.
+
+Start on MODEL01 at home with the same trusted ELRS tool on both builds,
+USB Serial, VCP CLI and a 1 ms mixer period. Install each verified build
+separately with the Mk3 helper. Use a new capture directory for each.
+
+    python3 tools/bench/sweep.py ../sweep8 --port "$PORT"
+    # Switch to the Mk3 9.6 ELRS build, then repeat
+    python3 tools/bench/sweep.py ../sweep9 --port "$PORT"
+    # Recompute sweep.csv offline from the saved serial traces
+    python3 tools/bench/sweep.py ../sweep9
+
+The sweep checks each screen and the measured period. It exercises modes
+0 through 8, opens and closes ELRS, repeats the home redraw and samples
+Mixers and Outputs twice each. Leave the controls untouched. If a screen
+check fails, return to home and use a fresh directory. Check that status.log
+shows the same ELRS file CRC for both runs. The row probes use 8m1k and
+8o1k. Uppercase M and O select label rows for same-build comparisons
+on 9.6. The sweep releases frozen frames with probe elrslive.
+
+### TX16S Mk3 results
+
+The [per-window CSV](mk3-sweep.csv) records two 15-window sweeps at
+1 ms on MODEL01 at rest. Each window lasted about eight seconds. The
+firmware sources match the radio/src tree in this revision. The original
+bench build stamp was d720fdc3. ELRS r18 reported CRC 181547bf and no
+script errors. Two wrong-window Quick Menu attempts were excluded and
+the case repeated after an ordinary reboot.
+
+| Workload | 8.4.1 FPS | 9.6.1 ITCM FPS |
+|---|---:|---:|
+| Home full | 8.17 | 9.25 |
+| Home full with light instrumentation | 8.18 | 9.20 |
+| Home 800 by 40 band | 20.05 | 20.05 |
+| Quick Menu full | 4.58 | 5.12 |
+| Channels full | 6.94 | 8.07 |
+| Mixers full | 10.61 | 11.30 |
+| Outputs full | 6.25 | 7.98 |
+| ELRS tool | 12.70 | 17.23 |
+
+FPS pools submissions over measured loop duration. The band took 11.46 ms
+to paint on 8.4 and 12.05 ms on 9.6. Idle submissions depend on changed
+pixels. Mixer intervals within 990 to 1010 microseconds rose from 93.16%
+of 121,183 to 99.68% of 120,893. These short observations cover the
+combined rendering and scheduler changes and cannot bound flight timing.
+
+PHASE reports sum, peak, count of absolute steps over 10 us and sum of
+absolute steps for timer entry and then task wake delay. ERR groups
+intervals outside the tight band by the larger same-direction phase
+change over 5 us (interrupt, wake, other), followed by total absolute
+interval error in us. This attribution is approximate.

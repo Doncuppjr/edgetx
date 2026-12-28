@@ -521,6 +521,8 @@ void initLvgl()
 #ifdef LIVE_RENDER_PROBE
 #include "view_channels.h"
 #include "quick_menu.h"
+#include "pagegroup.h"
+extern char rpRowPage;
 extern "C" void rp_screen(unsigned mode,unsigned frame,int close)
 {
   static Window* opened=nullptr;
@@ -532,7 +534,20 @@ extern "C" void rp_screen(unsigned mode,unsigned frame,int close)
         QuickMenu::openQuickMenu();
         if(Window::topWindow()!=home) opened=Window::topWindow();
       }
-      if(mode==7||mode==8) opened=new ChannelsViewMenu();
+      if(mode==8 && rpRowPage) {
+        const auto& menu = qmTopItems[2];
+        auto target = (rpRowPage=='m'||rpRowPage=='M') ? QM_MODEL_MIXES : QM_MODEL_OUTPUTS;
+        unsigned tab=0;
+        for(auto page=menu.subMenuItems; page && page->icon!=EDGETX_ICONS_COUNT; ++page) {
+          if(page->qmPage==target) {
+            auto group=new PageGroup(menu.icon, STR_VAL(menu.title), menu.subMenuItems);
+            group->setCurrentTab(tab);
+            opened=group;
+            break;
+          }
+          if(page->pageAction==PAGE_CREATE) ++tab;
+        }
+      } else if(mode==7||mode==8) opened=new ChannelsViewMenu();
     }
   }
   auto top=Window::topWindow();

@@ -1,4 +1,18 @@
 #include "stamp.h"
+#include "hal.h"
+extern volatile uint32_t probeIrqPhase;
+struct PhaseStats {
+  uint32_t sum, peak, large, moved;
+  void add(unsigned v, int delta) {
+    sum += v;
+    if (v > peak) peak = v;
+    large += delta > 10 || delta < -10;
+    moved += delta < 0 ? -delta : delta;
+  }
+};
+static PhaseStats irqPhase, wakePhase;
+static int prevIrq, prevWake;
+static unsigned lateIrq, lateWake, lateOther, totalError;
 #include "gui/colorlcd/panel_damage.h"
 #include "render_probe.h"
 #include <atomic>
@@ -24,6 +38,7 @@ static void reportSync()
 }
 #endif
 unsigned dmaProbeMode;
+char rpRowPage;
 static unsigned requestedDmaMode;
 static bool requestedStock, stockRenderer;
 extern "C" int rp_stock_renderer(){return stockRenderer;}
@@ -141,14 +156,30 @@ extern "C" void rp_widget(const void *key,const char *name,unsigned zone,unsigne
 }
 extern "C" void rp_mix(uint32_t t){
  if(state.load()!=2)return;
+ int phase = MIXER_SCHEDULER_TIMER->CNT;
+ int irq = probeIrqPhase;
+ int wake = phase - irq;
  if(lastmix){unsigned d=t-lastmix;mc++;
+ int a = irq - prevIrq, b = wake - prevWake;
+ if (wake >= 0 && phase < 1000) {
+   irqPhase.add(irq,a);
+   wakePhase.add(wake,b);
+ }
+ unsigned err = d > 1000 ? d-1000 : 1000-d;
+ totalError += err;
+ if (err > 10) {
+   int sign = d > 1000 ? 1 : -1;
+   if (a*sign > 5 && a*sign > b*sign) ++lateIrq;
+   else if (b*sign > 5) ++lateWake;
+   else ++lateOther;
+ }
 #ifdef ETX_WIDGET_TEXT_PROBE
  intervalSum+=d;
 #endif
  if(d>maxgap)maxgap=d;if(d<mingap)mingap=d;
  unsigned k=d<900?0:d<950?1:d<990?2:d<=1010?3:d<=1050?4:d<=1100?5:d<=1250?6:d<=1500?7:d<=2000?8:9;
  gaps[k]++;}
- lastmix=t;if(DMA2D->CR & DMA2D_CR_START)busy++;
+ prevIrq=irq; prevWake=wake; lastmix=t;if(DMA2D->CR & DMA2D_CR_START)busy++;
 }
 extern "C" void rp_submit(){if(cur){submitted=rp_time();rp_count(29,1);}}
 extern "C" void rp_irq(){if(submitted && state.load()==2){
@@ -174,6 +205,7 @@ extern "C" void rp_startloop(){
  elrsTest::tick();
 #endif
  if(state.load()==1){
+  irqPhase={}; wakePhase={}; lateIrq=lateWake=lateOther=totalError=0;
   mc=maxgap=lastmix=busy=irqsum=irqmax=irqn=submitted=0;mingap=0xffffffff;
   for(auto &g:gaps)g=0;
   memset(stats,0,sizeof(stats));
@@ -200,7 +232,14 @@ extern "C" void rp_endloop(){
  cur->v[1]=rp_time()-beginTime;cur->v[2]=rp_task()-beginCpu;
  memcpy(cur->v+70,bins,sizeof(bins));
  cur=nullptr;
- if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);if (dmaProbeMode == 8) panelResetDamage();stockRenderer=false;dmaProbeMode=0;overdraw=3;
+ if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){
+#ifdef ETX_ELRS_PROBE
+ if(mode==8 && (rpRowPage || dmaProbeMode==1 || dmaProbeMode==3)){
+   auto p=displayed.load();
+   if(p){memcpy(elrsTest::frame,p,sizeof(elrsTest::frame));elrsTest::frozen=true;}
+ }
+#endif
+ rp_screen(mode,n,1);rpRowPage=0;if (dmaProbeMode == 8) panelResetDamage();stockRenderer=false;dmaProbeMode=0;overdraw=3;
 #ifdef ETX_WIDGET_TEXT_PROBE
  benchUntil.store(0);
  widgetText::report(dmaStats);
@@ -293,6 +332,7 @@ static int cliProbe(const char **argv){
    cliSerialPrint("Bench period %u us",unsigned(getMixerSchedulerPeriod()));
  }
 #endif
+ rpRowPage=argv[1][0]=='8' && argv[1][1] && strchr("mMoO",argv[1][1]) ? argv[1][1] : 0;
  mode=argv[1][0]-'0'; state.store(1);
  for(int i=0;i<1300 && state.load()!=3;i++)vTaskDelay(pdMS_TO_TICKS(10));
  if(state.load()!=3){cliSerialPrint("Probe timeout");return 0;}
@@ -300,6 +340,8 @@ dump:
 #ifdef ETX_WIDGET_TEXT_PROBE
  cliSerialPrint("INTERVAL_SUM %lu", (unsigned long)intervalSum);
 #endif
+ cliSerialPrint("PHASE %lu %lu %lu %lu %lu %lu %lu %lu",irqPhase.sum,irqPhase.peak,irqPhase.large,irqPhase.moved,wakePhase.sum,wakePhase.peak,wakePhase.large,wakePhase.moved);
+ cliSerialPrint("ERR %u %u %u %u",lateIrq,lateWake,lateOther,totalError);
  cliSerialPrint("RP %u %u %lu %lu %lu %lu %lu",mode,n,(unsigned long)SystemCoreClock,(unsigned long)mc,(unsigned long)mingap,(unsigned long)maxgap,(unsigned long)busy);
  cliSerialPrint("DMA %lu %lu %lu %lu %lu %lu",dmaStats[0],dmaStats[1],dmaStats[2],dmaStats[3],dmaStats[4],dmaStats[5]);
  cliSerialPrint("IRQ %lu %lu %lu",(unsigned long)irqn,(unsigned long)irqsum,(unsigned long)irqmax);

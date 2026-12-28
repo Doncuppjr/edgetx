@@ -10,7 +10,9 @@ case "$profile" in
     args+=(-DPCB=TX16SMK3 -DBLUETOOTH=ON -DINTERNAL_GPS=ON -DDEBUG_TRAINER_TIMING=ON
       -DUART4_POSE_AUDIO_BENCH=ON -DLIVE_RENDER_PROBE=ON)
     if [[ $profile == mk3-9-* ]]; then
-      args+=(-DETX_LV96_MK3=ON "-DETX_LV96_DIR=${LV9:?set LV9 to absolute path of LVGL v9.6.1}")
+      args+=(-DBENCH_MIXER_ITCM=ON -DETX_LV96_MK3=ON "-DETX_LV96_DIR=${LV9:?set LV9 to absolute path of LVGL v9.6.1}")
+    else
+      args+=(-DBENCH_MIXER_ITCM=OFF)
     fi
     case ${profile:6} in
       pipeline|elrs) args+=(-DRENDER_COMPARE=ON -DRENDER_PIPELINE=ON)

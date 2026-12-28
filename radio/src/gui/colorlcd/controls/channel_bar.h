@@ -49,6 +49,11 @@ class ChannelBar : public Window
   lv_obj_t* valText = nullptr;
   lv_point_t divPoints[2];
   lv_obj_t* bar = nullptr;
+#ifdef ETX_LV96
+  uint16_t fillX = 0, fillWidth = 0;
+  LcdColorIndex fillColor, valueColor;
+  void drawBar(lv_event_t* event);
+#endif
 
   void checkEvents() override;
 };
@@ -69,6 +74,9 @@ class OutputChannelBar : public ChannelBar
   int limMax = 0;
   int limMin = 0;
   bool drawLimits = true;
+#ifdef ETX_LV96
+  bool editLimits = false;
+#endif
   lv_point_t limPoints[9];
   lv_obj_t* leftLim = nullptr;
   lv_obj_t* rightLim = nullptr;
