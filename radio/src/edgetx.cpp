@@ -36,6 +36,9 @@
 #include "hal/watchdog_driver.h"
 #include "hal/abnormal_reboot.h"
 #include "hal/usb_driver.h"
+#if defined(BENCH_NATIVE_BIN)
+#include "hal/serial_driver.h"
+#endif
 #include "hal/audio_driver.h"
 #include "hal/rgbleds.h"
 
@@ -1767,6 +1770,21 @@ void edgeTxInit()
 
   if (!UNEXPECTED_SHUTDOWN()) {
 
+#if defined(BENCH_NATIVE_BIN)
+    // Only the tethered USB CLI bench model opts out of startup prompts.
+    // Keep calibration, storage errors and normal untethered checks intact.
+    if (g_eeGeneral.USBMode == USB_SERIAL_MODE &&
+        serialGetMode(SP_VCP) == UART_MODE_CLI && g_model.disableThrottleWarning &&
+        !strncmp(g_model.header.name, "MODEL01", sizeof(g_model.header.name))) {
+      usbPlugged();  // prime the VBUS debounce before the second sample
+      sleep_ms(10);
+      if (usbPlugged()) {
+        startOptions |= OPENTX_START_NO_CHECKS;
+        disableVBatBridge();
+        START_SILENCE_PERIOD();
+      }
+    }
+#endif
     uint8_t calibration_needed = !(startOptions & OPENTX_START_NO_CALIBRATION) && (g_eeGeneral.chkSum != evalChkSum());
 
 #if defined(GUI)
