@@ -251,6 +251,49 @@ intervals outside the tight band by the larger same-direction phase
 change over 5 us (interrupt, wake, other), followed by total absolute
 interval error in us. This attribution is approximate.
 
+## Faster DEFLATE lookup on the GX12
+
+The decoder indexes the first 10 literal/length bits and 7 distance bits.
+Long codes and short final inputs fall back to canonical decoding. The font
+packer tries ten zlib configurations, including the former setting, and
+keeps the smallest stream. Results compare the combined change. No decoding
+runs per glyph. The shared non-reentrant workspace grew from 1,024 to 3,328
+bytes on the F429. It must be used from only one task at a time.
+
+Run from the repository root with Python 3.9+, lz4 and a C++17 compiler.
+The replay alone needs only Python.
+
+    python3 tools/lvgl96/check_fonts.py
+    python3 tools/bench/font_pair.py tools/bench/font-results
+    python3 tools/bench/font_pair.py tools/bench/font-results-fast
+
+Median wall time in ms for five blocks on the 168 MHz F407. The previous
+captures used 14af7dd8 and the new captures used 70b3c751. The same GX12
+and 4 ms mixer were used. All five images passed decoded CRC checks.
+
+| Locale | Old DEFLATE | New DEFLATE | New LZ4 control | New excess over LZ4 |
+| --- | ---: | ---: | ---: | ---: |
+| CN | 953.61 | 457.45 | 50.00 | 407.45 |
+| TW | 1,049.33 | 489.34 | 50.28 | 439.06 |
+| JP | 509.29 | 244.89 | 26.21 | 218.69 |
+
+The DEFLATE windows recorded 2,930 intervals from 3,997 to 4,003 us,
+mean 4,000.00 us. The original run recorded 6,240 from 3,996 to 4,004 us.
+Shorter runs mean fewer samples. The range is descriptive, not a guarantee.
+These are post-boot estimates with a 72 KiB scratch buffer. Large blocks
+use rolling history. They do not measure full Mk2 boot or display time.
+
+Matched Release Mk2 static links on migration base 46009f1e with ARM GNU
+14.2, compact mode and DEFLATE enabled. Only the decoder and packer changed.
+The stock column is the original EdgeTX LZ4 control from the CJK matrix.
+
+| Locale | Stock bytes | Old DEFLATE | New DEFLATE | Saved vs stock |
+| --- | ---: | ---: | ---: | ---: |
+| CN | 2,021,488 | 1,958,944 | 1,958,560 | 62,928 |
+| TW | 2,062,488 | 1,997,040 | 1,996,656 | 65,832 |
+| JP | 1,797,552 | 1,764,880 | 1,764,820 | 32,732 |
+
+
 ## GX12 paired LZ4 and DEFLATE benchmark
 
 Replay the included 168 MHz GX12 measurements offline with Python 3.
