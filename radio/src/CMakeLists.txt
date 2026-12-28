@@ -720,8 +720,8 @@ if(ETX_RADIO_LV96)
   endforeach()
 endif()
 include(render_probe.cmake)
-set(F4_FONT_LANGUAGE "" CACHE STRING "Optional F407 font timing set (CN, TW, JP)")
-if(F4_FONT_LANGUAGE MATCHES "^(CN|TW|JP)[AB]?$" AND MONO_RENDER_PROBE AND
+set(F4_FONT_LANGUAGE "" CACHE STRING "F407 font set (CN, TW, JP) or paired benchmark (CNA, CNB, TWA, TWB, JPA)")
+if(F4_FONT_LANGUAGE MATCHES "^(CN|TW|JP|CN[AB]|TW[AB]|JPA)$" AND MONO_RENDER_PROBE AND
    BENCH_NATIVE_BIN AND CLI AND CPU_TYPE_FULL STREQUAL "STM32F407xG" AND
    LCD_DRIVER STREQUAL "lcd_driver_spi.cpp" AND NOT SIMU)
   set(assets "${CMAKE_CURRENT_BINARY_DIR}/font_assets_${F4_FONT_LANGUAGE}.inc")

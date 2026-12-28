@@ -244,3 +244,52 @@ absolute steps for timer entry and then task wake delay. ERR groups
 intervals outside the tight band by the larger same-direction phase
 change over 5 us (interrupt, wake, other), followed by total absolute
 interval error in us. This attribution is approximate.
+
+## GX12 paired LZ4 and DEFLATE benchmark
+
+Replay the included 168 MHz GX12 measurements offline with Python 3.
+
+    python3 tools/bench/font_pair.py tools/bench/font-results
+
+For a fresh capture, follow the GX12 setup above. Install the extra Python
+dependencies and build five separate images. Keep the same SD card, model
+and RF settings. The reference mixer ran at 4 ms. Do not force 1 ms.
+
+    python3 -m pip install lz4 pyserial
+    for tag in JPA CNA CNB TWA TWB; do
+      bash tools/bench/build.sh gx12-$tag ../font-$tag || exit 1
+    done
+
+For each tag, set TAG, PORT, SERIAL and LOADER_CRC for your GX12. Set SHA
+to the printed SHA-256 for this exact image. Only run update with a verified
+native bench loader. Never send GX12 into DFU or UF2.
+
+    IMAGE=$(realpath "../font-$TAG/arm-none-eabi/firmware.bin")
+    python3 tools/bench/gx12.py status "$IMAGE" "$SHA" --serial "$SERIAL" --loader-crc "$LOADER_CRC"
+    python3 tools/bench/gx12.py update "$IMAGE" "$SHA" --serial "$SERIAL" --loader-crc "$LOADER_CRC"
+    python3 tools/bench/font_pair.py ../font-results --capture "$TAG" --port "$PORT"
+
+After all five captures, run the offline command with ../font-results.
+Use a new folder for each study. The capture refuses to overwrite a file.
+If interrupted, move the partial CSV aside before retrying that tag.
+
+The original EdgeTX LZ4 bytes and delta-filtered raw DEFLATE streams
+share a firmware image. The CLI verifies both against decoded CRCs before
+timing ten passes per codec with three idle windows. JPA fits all five
+blocks. CNA/TWA hold bold_STD and bold_XL, CNB/TWB hold XXS, XS and L.
+The summary pairs corresponding passes across batches, sums block times,
+then subtracts the LZ4 median from the DEFLATE median. Reference results
+from 14af7dd8 in milliseconds were CN 49.2 → 953.6, TW 51.6 → 1049.3
+and JP 27.3 → 509.3.
+
+Each CSV row is one CLI window. Blocks contain semicolon-separated tuples
+of font index (bold_STD, XXS, XS, L, bold_XL), decoded bytes, wall time,
+task time and extra time in microseconds. For lz4, extra is excluded history
+relocation time. For run (DEFLATE), extra is included descriptor restoration
+task time. Mixer intervals number samples minus one and include relocations.
+
+GX12 uses a 72 KiB temporary buffer. Larger blocks use LZ4 partial/dictionary
+calls at original sequence boundaries or DEFLATE rolling history. The latter
+includes indexing overhead. Measurements are post-boot estimates of first-use
+cost, excluding allocation, fallback fonts and LVGL object setup. F429 SDRAM
+and actual radio startup require separate testing.

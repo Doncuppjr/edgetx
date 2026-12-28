@@ -23,11 +23,11 @@ case "$profile" in
       dma) [[ $profile == mk3-8-dma ]] || exit 2; args+=(-DLVGL_DMA2D=ON);;
       *) exit 2;;
     esac;;
-  gx12|gx12-tiles|gx12-CN|gx12-TW|gx12-JP)
+  gx12|gx12-tiles|gx12-CN|gx12-TW|gx12-JP|gx12-CN[AB]|gx12-TW[AB]|gx12-JPA)
     args+=(-DPCB=X7 -DPCBREV=GX12 -DBENCH_NATIVE_BIN=ON -DMONO_RENDER_PROBE=ON)
     case $profile in
       gx12-tiles) args+=("-DF4_TILE_ARCHIVE=${TILES:?absolute path to tiles.a}");;
-      gx12-??) args+=("-DF4_FONT_LANGUAGE=${profile:5}");;
+      gx12-??|gx12-???) args+=("-DF4_FONT_LANGUAGE=${profile:5}");;
     esac;;
   *) echo "See tools/bench/README.md for profiles" >&2; exit 2;;
 esac
