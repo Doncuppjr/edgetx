@@ -114,6 +114,10 @@ void Keyboard::clearField()
       bool focused = !closing &&
                      lv_obj_has_state(field->getLvObj(), LV_STATE_FOCUSED);
 
+      // The keyboard outlives the editor. Detach before changeEnd can destroy it.
+      if (lv_keyboard_get_textarea(lvobj))
+        lv_keyboard_set_textarea(lvobj, nullptr);
+
       // restore field's group
       if (fieldGroup) {
         assignLvGroup(fieldGroup, false);
