@@ -1,12 +1,13 @@
 """Repack the descriptor prefix of an EdgeTX LZ4 font, without changing glyphs."""
 import re
 import sys
+import zlib
 from pathlib import Path
 
 import lz4.block
 
 
-def repack(source):
+def repack(source, deflate=False):
     start = source.index('{', source.index('lz4FontData[]')) + 1
     end = source.index('};', start)
     block = bytes.fromhex(''.join(re.findall(r'0x([0-9a-fA-F]{2})', source[start:end])))
@@ -24,7 +25,15 @@ def repack(source):
         delta[i] = (raw[i] - raw[i - 8]) & 255
     packed = lz4.block.compress(delta, mode='high_compression', compression=12,
                                 store_size=False)
-    check = bytearray(lz4.block.decompress(packed, uncompressed_size=size))
+    codec = 0
+    if deflate:
+        encoder = zlib.compressobj(level=9, wbits=-15)
+        alternative = encoder.compress(delta) + encoder.flush()
+        if len(alternative) < len(packed):
+            packed = alternative
+            codec = 1
+    check = bytearray(zlib.decompress(packed, -15) if codec else
+                      lz4.block.decompress(packed, uncompressed_size=size))
     for i in range(8, limit):
         check[i] = (check[i] + check[i - 8]) & 255
     if check != raw or len(raw) != size:
@@ -34,10 +43,10 @@ def repack(source):
     data = '\n'.join(''.join(f'0x{v:02x},' for v in packed[i:i+16])
                      for i in range(0, len(packed), 16))
     tail = re.sub(r'\.comp_size\s*=\s*\d+',
-                  f'.delta_stride = 8, .comp_size = {len(packed)}', source[end:])
+                  f'.delta_stride = 8, .deflated = {codec}, .comp_size = {len(packed)}', source[end:])
     return source[:start] + '\n' + data + '\n' + tail
 
 
 if __name__ == '__main__':
-    src, dst = map(Path, sys.argv[1:])
-    dst.write_text(repack(src.read_text()))
+    src, dst = map(Path, sys.argv[1:3])
+    dst.write_text(repack(src.read_text(), '--deflate' in sys.argv))

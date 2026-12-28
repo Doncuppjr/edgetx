@@ -23,3 +23,10 @@ in fonts.cpp reverses it in the existing buffer once on first use. Original
 sources, bitmaps and fallback fonts are retained. Always check the actual
 linked size for the requested language and options. Do not distribute until
 physical F429 testing covers startup, font loading and rendering latency.
+
+On the compact F429 profile CN, TW and JP additionally use raw DEFLATE
+when it beats LZ4. Use ETX_FONT_DEFLATE=OFF for the LZ4 control. Both
+codecs restore the same delta-filtered metadata before the font is used.
+The firmware decoder uses one shared 1,024-byte table area, serially on
+font load. It writes into the existing buffer and has no per-frame cache.
+No compression settings affect the bootloader.

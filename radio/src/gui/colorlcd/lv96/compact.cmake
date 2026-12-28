@@ -1,5 +1,11 @@
 # Use generated files only in the application. The bootloader keeps stock fonts.
 if(TRANSLATIONS MATCHES "^(CN|TW|JP)$")
+  option(ETX_FONT_DEFLATE "Use raw DEFLATE for compact CJK fonts" ON)
+  set(codec --lz4)
+  if(ETX_FONT_DEFLATE)
+    set(codec --deflate)
+    target_compile_definitions(firmware PRIVATE ETX_FONT_DEFLATE)
+  endif()
   string(TOLOWER "${TRANSLATIONS}" lang)
   target_compile_definitions(firmware PRIVATE ETX_FONT_DELTA)
   get_target_property(app_sources firmware SOURCES)
@@ -8,9 +14,10 @@ if(TRANSLATIONS MATCHES "^(CN|TW|JP)$")
     if(src MATCHES "fonts/lvgl/std/lv_font_${lang}_(L|XS|XXS|bold_STD|bold_XL)[.]c$")
       get_filename_component(name "${src}" NAME)
       get_filename_component(input "${src}" ABSOLUTE)
-      set(output "${port_out}/${name}")
+      set(output "${port_out}/fonts-${ETX_FONT_DEFLATE}/${name}")
       add_custom_command(OUTPUT "${output}"
-        COMMAND "${Python3_EXECUTABLE}" "${pack}" "${input}" "${output}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${port_out}/fonts-${ETX_FONT_DEFLATE}"
+        COMMAND "${Python3_EXECUTABLE}" "${pack}" "${input}" "${output}" "${codec}"
         DEPENDS "${input}" "${pack}" VERBATIM)
       list(REMOVE_ITEM app_sources "${src}")
       list(APPEND app_sources "${output}")

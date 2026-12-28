@@ -28,6 +28,9 @@
 #include "fonts.h"
 #include "lz4/lz4.h"
 #include "lz4_fonts.h"
+#ifdef ETX_FONT_DEFLATE
+#include "lv96/font_inflate.h"
+#endif
 #include "translations/tts/tts.h"
 
 #if !defined(BOOT)
@@ -392,8 +395,20 @@ void decompressFont(int idx, etxLvglFont* fonts)
 
   // Decompress the compressed data into the remaining space
   // 'next' is now the start of the uncompressed data
-  LZ4_decompress_safe((const char*)etxFont->compressed, (char*)next,
-                      etxFont->comp_size, etxFont->uncomp_size);
+#ifdef ETX_FONT_DEFLATE
+  if (etxFont->deflated) {
+    if (!fontinflate::decode(etxFont->compressed, etxFont->comp_size, next,
+                             etxFont->uncomp_size)) {
+      fonts[idx].lvglFont = fonts[FONT_STD_INDEX].lvglFont;
+      fonts[idx].loaded = true;
+      return;
+    }
+  } else
+#endif
+  {
+    LZ4_decompress_safe((const char*)etxFont->compressed, (char*)next,
+                        etxFont->comp_size, etxFont->uncomp_size);
+  }
 
 #if defined(ETX_FONT_DELTA)
   // Restore the original descriptor bytes once, before relocating pointers.
