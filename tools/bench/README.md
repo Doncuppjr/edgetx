@@ -118,6 +118,48 @@ The tool navigates one row each way and exits. Live counters may change
 pixels. The guard limits CRSF writes during this test. It is not a Lua
 sandbox. No binding, parameter changes or OTA are tested.
 
+### Standalone Lua rendering regression
+
+Use the ELRS profiles above. Run each capture on the corresponding firmware,
+from the home screen with the script closed. Keep the receiver disconnected.
+Use a fresh directory per capture. No command below forces the mixer period.
+
+    python3 "$B/lua_rate.py" capture "$PORT" rate8
+    # Install the current mk3-9-elrs build before the second capture
+    python3 "$B/lua_rate.py" capture "$PORT" rate9 --optimized
+    python3 "$B/lua_rate.py" frames rate8 rate9 >frames.csv
+    python3 "$B/lua_rate.py" callbacks lua8.log lua9.log >callbacks.csv
+    python3 "$B/test_lua_rate.py"
+
+The last command runs offline tests. The callbacks command reads the two
+navigation logs from elrs.py above. Match the loaded CRC, compare like cycles
+and inspect screenshots. For a separate pre-change 9.6 reference, build
+e595576 and run the current host tools without --optimized. Never mix the
+ordinary home-screen analyzer with these standalone-screen results.
+
+The default sequence runs 0d, 0x, 0d. The optimized sequence isolates the
+following paths on the new 9.6 firmware while ELRS is open.
+
+| Mode | What runs |
+| --- | --- |
+| 0s | Both canvas changes disabled |
+| 0b | Opaque canvas cover only |
+| 0u | Staged copy only |
+| 0d | Both optimizations |
+| 0k | Compare copied pixels against the source |
+| 0x | Detailed pipeline timing |
+| 0d | Repeat normal timing |
+
+Use the two 0d windows for throughput and mixer statistics. Pixel checks
+and detailed tracing add overhead. The frame report measures UI loops per
+second. Only the navigation logs measure Lua callbacks directly.
+
+On our Mk3 with ELRS r18 the first navigation cycle measured 12.36 callbacks/s
+on 8.4, 10.67 on the earlier 9.6 build and 15.52 after optimization.
+The two optimized 0d windows averaged 1 ms mixer intervals with a maximum
+of 1,220 µs. The earlier 9.6 maximum was 1,191 µs. These are observations
+from short runs, not timing guarantees.
+
 ## GX12 monochrome, headless RGB565 and fonts
 
     python3 tools/bench/run.py "$PORT" mono-data start diff start diff
