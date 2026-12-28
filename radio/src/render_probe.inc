@@ -62,6 +62,12 @@ extern "C" RPscope rp_enter(unsigned next, const void *obj)
 {
   RPscope saved = {};
   if (dmaProbeMode != 9 || !cur || (!op && next != 70)) return saved;
+  // Pipeline markers 170..179 use slots 70..79 and counts 90..99.
+  const bool pipeline = next >= 170 && next <= 179;
+  if (pipeline) {
+    next -= 100;
+    ++bins[next - 70 + 20];
+  }
   if (obj) {
     for (auto &w : stats) {
       if (!w.key) break;
@@ -75,7 +81,7 @@ extern "C" RPscope rp_enter(unsigned next, const void *obj)
     return saved;
   }
   // The blend called from a glyph belongs to both the font and alpha views.
-  if (op == 72 && next >= 77 && next <= 79) next = 76;
+  if (!pipeline && op == 72 && next >= 77 && next <= 79) next = 76;
   charge();
   saved = {op, owner, 1};
   op = next;
