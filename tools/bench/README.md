@@ -1,0 +1,145 @@
+# EdgeTX LVGL diagnostic bench
+
+Use this branch on a dedicated bench radio. The firmware includes experimental
+rendering paths, test-only startup behavior and an optional timer override.
+Disconnect actuators and receivers, back up the SD card and settings, use
+stable power and retain physical bootloader recovery. Do not fly this build.
+The capture scripts never install firmware. The two update helpers below do.
+
+## Build on Linux
+
+Use the normal EdgeTX build environment with Git submodules, CMake, Ninja,
+ARM GNU 14.2 in PATH and the EdgeTX Python environment. Use paths without
+spaces. Create a fresh output directory per build. Run from the repo root.
+
+    git clone --recursive -b codex/lvgl96-bench https://github.com/Doncuppjr/edgetx.git
+    cd edgetx
+    python3 -m pip install pyserial Pillow
+    git clone --depth 1 -b v9.6.1 https://github.com/lvgl/lvgl.git ../lvgl9
+    export LV9=$(realpath ../lvgl9)
+    test "$(git -C "$LV9" rev-parse HEAD)" = a57f5f6880774798fed780267f0c7f7ed28e4973
+    bash tools/bench/build.sh mk3-8-elrs ../radio8
+    bash tools/bench/build.sh mk3-9-elrs ../radio9
+    bash tools/bench/build.sh gx12 ../mono
+
+Record the printed Git revision and SHA-256. Images are in each output's
+arm-none-eabi directory. The original instrumented firmware source is
+9adb0202. The scripts here use that source with portable host tools.
+Extra CMake options can follow the output directory. Keep a record of them.
+Use [SDL and fork checks](../lvgl96/README.md) and [F429 builds](../lvgl96/horus.md)
+for the simulator and Mk2. For compact builds add -DETX_LV96_COMPACT=ON
+and repeat with -DTRANSLATIONS=CN, TW and JP. Compare firmware.map sections
+and firmware.bin bytes against a separate default build. Mk2 results are
+static and simulator results only.
+
+## Set up and update
+
+For first installation use the target's own supported local firmware procedure.
+Both automated helpers require an already working bench CLI and matching
+loader. Use a dedicated MODEL01 with USB Serial, VCP CLI and throttle warning
+off. Confirm model and settings with `set bench`. The tethered GX12 bench
+firmware can skip startup checks for that model. Keep unrelated radios
+disconnected. Set PORT to the exact /dev/serial/by-id path. Check identity
+before use. Never use repository examples of another radio's serial or CRC.
+
+* Mk3 only. Set SERIAL to the serial number on your Mk3. Set IMAGE to the
+  absolute firmware.uf2 and SHA to its recorded digest. Run
+  `sudo -v` then `bash tools/bench/mk3.sh "$IMAGE" "$SHA" "$SERIAL"`.
+  Requires Linux udev, util-linux and permission to mount the UF2 disk.
+  Disable desktop automount for the device. The script checks the payload,
+  requests UF2, checks the disk identity and Board-ID, flushes the copy
+  and checks the running revision and model. Use only a probe build.
+* GX12 only. Use the native BIN loader on a supported GX12. Independently
+  verify the installed loader against your known working bench loader and
+  record its CRC32 as LOADER. Use the full firmware.bin and its SHA.
+  Run `python3 tools/bench/gx12.py status "$IMAGE" "$SHA" --serial "$SERIAL" --loader-crc "$LOADER"`.
+  Replace status with check to stage BENCH.UPD and run the read-only CRC
+  cycle, or update to repeat preflight and install the application. Use
+  reboot to check normal CLI return. The first 32 KiB stay installed.
+  Never request UF2 or ROM DFU on GX12. Stop on any mismatch.
+* After either update verify USB CLI return, version and settings, then run
+  the intended probe. After changing USB defaults also test an ordinary
+  reboot. The optional helpers assume the Linux device naming used on our
+  bench. Inspect them before use on other hosts.
+
+## Mk3 rendering and Lua
+
+Use the same SD contents, wallpaper, widget layout, inputs and ELRS settings
+for both builds. Record model, module version, screen and requested interval.
+Use a new results directory per run. Set B to the absolute tools directory.
+
+    B="$PWD/tools/bench"
+    python3 "$B/run.py" "$PORT" results/8 1d 1x 1n 1d
+    (cd results/8 && python3 "$B/analyze.py")
+    # Install the second build and repeat on the same screen
+    python3 "$B/run.py" "$PORT" results/9 1d 1x 1n 1d
+    (cd results/9 && python3 "$B/analyze.py")
+    (cd results && python3 "$B/pipeline.py")
+
+Each capture includes raw RP timing and G mixer bins, W widget names,
+D frame rows and, when enabled, P paint and E event counters. The analyzer
+writes summary.csv and loops.csv. Pipeline analysis expects home-screen
+flips in 8 and 9. Use the pipeline CSV for the overloaded timing columns
+70–81 on pipeline builds. Compare matching modes and screens. Check mixer
+interval minimum, maximum, histogram and sample count alongside UI time.
+Use several runs in alternating order. Detailed instrumentation adds cost.
+
+| Build profile (V is 8 or 9) | Test arguments |
+| --- | --- |
+| mk3-V-frame | 0 idle, 1 full, 2 band, 3 light, 4 light full, 5/6 menu, 7/8 channels |
+| mk3-V-paint | 1x font, alpha, widget compositing and object events |
+| mk3-V-pipeline | 1x traversal, dispatch and font lookup, 1y stock timed, 1q stock, 1d optimized |
+| mk3-V-pipeline | 1n cache off, 1j verify cache, 1l labels only, 1d labels and bars |
+| mk3-V-elrs | Pipeline plus the Lua tool probe below |
+| mk3-8-dma | 1s software, 1v verify, 1c copies, 1f fills, 1d combined |
+
+Use 1b for original wallpaper copy, 1u for staging without tile reuse,
+1k for copy verification and 1p for alternating overdraw checks. The
+single k suffix is a verification mode. On pipeline and ELRS builds
+only, append **1k after a mode letter**, e.g. 1d1k or 1n1k, for the
+bounded 1 ms mixer comparison with internal CRSF and no external module.
+Check the reported period and roughly 8000 samples for a full eight-second
+window. Leave this override out when diagnosing module rate negotiation.
+Use the same Mixers widget files across builds. External SD scripts and
+private radio settings are not bundled. For historical variants use
+`git log --oneline 4200201..9adb0202` and the matching firmware revision.
+
+Install your trusted ExpressLRS tool at /SCRIPTS/TOOLS/elrs.lua (our test
+used Lua r18). Start on the home screen with the tool closed. Run once
+per firmware version, changing the destination and log file.
+
+    python3 "$B/elrs.py" "$PORT" lua8 >lua8.log
+    python3 "$B/elrs.py" "$PORT" lua9 >lua9.log
+    for f in initial next back; do cmp "lua8/$f.png" "lua9/$f.png"; done
+
+Compare loaded FILE CRC, runs per elapsed second, errors, CRSF replies,
+blocked writes and SYNC counts before, during and after both launches.
+The tool navigates one row each way and exits. Live counters may change
+pixels. The guard limits CRSF writes during this test. It is not a Lua
+sandbox. No binding, parameter changes or OTA are tested.
+
+## GX12 monochrome, headless RGB565 and fonts
+
+    python3 tools/bench/run.py "$PORT" mono-data start diff start diff
+    export TILE_OUT="$PWD/../archives"
+    bash tools/f4tiles/compile.sh
+    TILES="$TILE_OUT/f4tiles8.a" bash tools/bench/build.sh gx12-tiles ../tile8
+    TILES="$TILE_OUT/f4tiles9.a" bash tools/bench/build.sh gx12-tiles ../tile9
+    TILES=$(bash tools/f4tiles/mixed.sh reference) bash tools/bench/build.sh gx12-tiles ../mixed
+    TILES=$(bash tools/f4tiles/mixed.sh solid) bash tools/bench/build.sh gx12-tiles ../solid
+    # Install each image separately and use distinct output directories
+    python3 tools/bench/run.py "$PORT" tile8-data start tiles tiles tiles start
+    bash tools/bench/build.sh gx12-CN ../cn
+    # After installing CN, repeat this sequence for TW and JP
+    python3 tools/bench/run.py "$PORT" cn-data idle run run run run run idle
+
+compile.sh defaults to -O3 for both libraries. Use OPT=-O2 for the early
+baseline. Mixed uses -Os with five hot drawing files at -O3. The solid
+variant also applies the fill and refresh optimizations. T records are
+headless 480×272 RGB565 work on an F407. Check 130560 pixels and 17 tiles
+on full refreshes. They exclude Mk2 display hardware and SDRAM. F records
+include total, home, changed pixels, pages and pages sent. Compare with
+0f0269d7 for the original pre-suppression mono firmware (older F rows
+have one fewer field). Font runs verify checksums and report five D rows.
+For each M line use the sample count and interval sum to calculate the
+mean and retain the extrema. Compare with idle on the same radio.

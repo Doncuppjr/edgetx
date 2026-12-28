@@ -2,9 +2,10 @@
 # Produce a separate mixed archive. Pass "reference" for the unmodified 9.6.1 path.
 set -euo pipefail
 cd "$(dirname "$0")"
-base=$(realpath ../../../lvbench)
-src=$base/lvgl-a57f5f6880774798fed780267f0c7f7ed28e4973
-export PATH=$HOME/tx15-bridge/uart4-pose-audio-bench/tools/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin:$PATH
+base=${TILE_OUT:?set TILE_OUT to an absolute output path}
+mkdir -p "$base"
+: "${LV9:?set LV9 to the upstream 9.6.1 directory}"
+src="$LV9"
 mode=${1:-solid}
 [[ $mode == solid || $mode == reference ]]
 d=$(mktemp -d "$base/mixed.XXXXXX")
