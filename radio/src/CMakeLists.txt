@@ -747,8 +747,15 @@ if(USE_FW_LTO)
   target_link_options(firmware PRIVATE -Wl,-u,SystemCoreClockUpdate)
 endif()
 
+set(fw_script "${LINKER_DIR}/${LINKER_SCRIPT}")
+if(ETX_RADIO_LV96 AND PCB STREQUAL "TX16SMK3" AND TARGET_LINKER_DIR STREQUAL "stm32h750_sdram")
+  option(ETX_MIXER_ITCM "Place the scheduler wake path in H750 instruction RAM" ON)
+  if(ETX_MIXER_ITCM)
+    include(mixer_itcm.cmake)
+  endif()
+endif()
 target_link_options(firmware PRIVATE
-  -lm -T${LINKER_DIR}/${LINKER_SCRIPT}
+  -lm -T${fw_script}
   -Wl,-Map=firmware.map,--cref,--no-warn-mismatch,--gc-sections
 )
 

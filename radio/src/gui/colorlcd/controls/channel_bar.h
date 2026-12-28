@@ -33,22 +33,27 @@ class ChannelBar : public Window
              std::function<int16_t()> getValue, LcdColorIndex barColorIndex,
              LcdColorIndex textColorIndex = COLOR_THEME_SECONDARY1_INDEX);
 
-  static LAYOUT_VAL_SCALED(BAR_HEIGHT, 13)
+ static LAYOUT_VAL_SCALED(BAR_HEIGHT, 13)
 
-  static LAYOUT_VAL_SCALED(VAL_W, 45)
-  static LAYOUT_VAL_SCALED(VAL_H, 14)
-  static LAYOUT_VAL_SCALED(VAL_XO, 5)
-  static LAYOUT_VAL_SCALED(VAL_XT, -54)
+     static LAYOUT_VAL_SCALED(VAL_W, 45) static LAYOUT_VAL_SCALED(
+         VAL_H, 14) static LAYOUT_VAL_SCALED(VAL_XO,
+                                             5) static LAYOUT_VAL_SCALED(VAL_XT,
+                                                                         -54)
 
- protected:
-  uint8_t channel = 0;
+         protected : uint8_t channel = 0;
   int16_t value = -10000;
   bool extendedLimits = false;
   std::string valStr;
   std::function<int16_t()> getValue;
-  lv_obj_t* valText = nullptr;
   lv_point_t divPoints[2];
+#ifdef ETX_LV96
+  uint16_t fillX = 0, fillWidth = 0;
+  LcdColorIndex fillColor, valueColor;
+  void drawBar(lv_event_t* event);
+#else
+  lv_obj_t* valText = nullptr;
   lv_obj_t* bar = nullptr;
+#endif
 
   void checkEvents() override;
 };
@@ -69,9 +74,13 @@ class OutputChannelBar : public ChannelBar
   int limMax = 0;
   int limMin = 0;
   bool drawLimits = true;
-  lv_point_t limPoints[9];
+#ifdef ETX_LV96
+  bool editLimits = false;
+#else
   lv_obj_t* leftLim = nullptr;
   lv_obj_t* rightLim = nullptr;
+#endif
+  lv_point_t limPoints[9];
 
   void drawLimitLines(bool forced);
 
