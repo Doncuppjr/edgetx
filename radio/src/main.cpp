@@ -703,7 +703,7 @@ static void systemMain()
     RTC->BKP5R = benchCmd;
     __DSB();
 #else
-    abnormalRebootSetCmd(REBOOT_CMD_BENCH_UF2);
+    abnormalRebootSetBenchCommand(REBOOT_CMD_BENCH_UF2);
 #endif
     usbDisconnectForReset();
     sleep_ms(100);

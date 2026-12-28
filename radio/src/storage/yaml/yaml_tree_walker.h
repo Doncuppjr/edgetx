@@ -34,7 +34,7 @@ class YamlTreeWalker
     struct State {
         const YamlNode* node;
         uint32_t    bit_ofs;
-        int8_t      attr_idx;
+        int16_t     attr_idx;  // RadioData can have more than 127 fields
         uint16_t    elmts;
         uint8_t     flags;
 
@@ -125,7 +125,7 @@ public:
     }
 
     const YamlNode* getAttr() {
-        int8_t idx = stack[stack_level].attr_idx;
+        const auto idx = stack[stack_level].attr_idx;
         if (idx >= 0)
             return &(stack[stack_level].node->u._array.child[idx]);
 

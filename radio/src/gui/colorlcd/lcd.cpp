@@ -151,6 +151,29 @@ static void perfUpdate()
   }
 }
 
+#ifdef ETX_LV96
+// RENDER events only fire when there is actual damage.
+static void perfRenderEvent(lv_event_t* event)
+{
+  static uint32_t started;
+#if PERF_ENABLED
+  static uint32_t cycles;
+#endif
+  if (lv_event_get_code(event) == LV_EVENT_RENDER_START) {
+    started = lv_tick_get();
+#if PERF_ENABLED
+    cycles = ticksNow();
+#endif
+  } else {
+#if PERF_ENABLED
+    perfRecord(PERF_LCD_REFRESH, ticksNow() - cycles);
+#endif
+    perfUpdate();
+    perf_elaps_sum += lv_tick_elaps(started);
+    ++perf_frame_cnt;
+  }
+}
+#else
 #if PERF_ENABLED
 static bool _perf_frame_drawn = false;
 
@@ -175,6 +198,8 @@ static void perfMonitorCb(lv_disp_drv_t* disp_drv, uint32_t time, uint32_t px)
     perf_frame_cnt++;
   }
 }
+
+#endif
 
 void lcdGetPerfStats(uint32_t& fps, uint32_t& taskload)
 {
@@ -207,6 +232,8 @@ static void init_lvgl_disp_drv()
                          sizeof(LCD_FIRST_FRAME_BUFFER),
                          direct ? LV_DISPLAY_RENDER_MODE_DIRECT : LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(disp_drv, flushLcd);
+  lv_display_add_event_cb(disp_drv, perfRenderEvent, LV_EVENT_RENDER_START, nullptr);
+  lv_display_add_event_cb(disp_drv, perfRenderEvent, LV_EVENT_RENDER_READY, nullptr);
 #else
   int direct_mode = 1;
 #if LCD_VERTICAL_INVERT

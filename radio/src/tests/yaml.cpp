@@ -45,6 +45,25 @@ static const struct YamlNode struct_test[] = {
 
 static const struct YamlNode _root_node = YAML_ROOT( struct_test );
     
+TEST(Yaml, GeneratePastSignedByteIndex)
+{
+  YamlNode fields[130]{};
+  for (int i = 0; i < 128; ++i) fields[i] = YamlNode YAML_PADDING(8);
+  fields[128] = YamlNode YAML_UNSIGNED("last", 8);
+  fields[129] = YamlNode YAML_END;
+  const YamlNode root = YAML_ROOT(fields);
+  uint8_t data[129]{};
+  data[128] = 42;
+  YamlTreeWalker tree;
+  tree.reset(&root, data);
+  std::string text;
+  ASSERT_TRUE(tree.generate([](void* out, const char* s, size_t n) {
+    static_cast<std::string*>(out)->append(s, n);
+    return true;
+  }, &text));
+  EXPECT_NE(text.find("last: 42"), std::string::npos);
+}
+
 TEST(Yaml, SkipBlankLines)
 {
   TestStruct t;

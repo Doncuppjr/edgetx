@@ -314,7 +314,7 @@ class BluetoothTool : public Page
   }
 
  private:
-  FlexGridLayout grid{col_dsc, row_dsc, PAD_TINY};
+  FlexGridLayout grid{col_dsc, PAD_TINY};
   BluetoothConfigWindow module;
   BluetoothTrainerWindow* tracker = nullptr;
   StaticText* headphonesHeading = nullptr;

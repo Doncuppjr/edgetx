@@ -345,7 +345,7 @@ void LuaWidget::foreground()
 #ifdef LIVE_RENDER_PROBE
       if (!rp_overdraw(2)) ref = LUA_REFNIL;
 #endif
-      if (!fullscreen && errorMessage.empty() && lsWidgets && ref != LUA_REFNIL) {
+      if (!fullscreen && !isDisabled() && lsWidgets && ref != LUA_REFNIL) {
         auto save = luaScriptManager;
         PROTECT_LUA() {
           luaScriptManager = this;

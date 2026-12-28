@@ -35,13 +35,13 @@ SliderIcon::SliderIcon(Window* parent) :
   setWindowFlag(NO_FOCUS);
 
   shadow = lv_canvas_create(lvobj);
-  lv_canvas_set_buffer(shadow, maskBuffer, SLIDER_MASK_SIZE, SLIDER_MASK_SIZE, LV_IMG_CF_ALPHA_4BIT);
+  lv_canvas_set_buffer(shadow, maskBuffer, SLIDER_MASK_SIZE, SLIDER_MASK_SIZE, ETX_MASK_FORMAT);
   etx_img_color(shadow, COLOR_THEME_PRIMARY1_INDEX);
   lv_obj_set_style_img_opa(shadow, LV_OPA_40, LV_PART_MAIN);
   lv_obj_set_pos(shadow, 2, 2);
 
   mask = lv_canvas_create(lvobj);
-  lv_canvas_set_buffer(mask, maskBuffer, SLIDER_MASK_SIZE, SLIDER_MASK_SIZE, LV_IMG_CF_ALPHA_4BIT);
+  lv_canvas_set_buffer(mask, maskBuffer, SLIDER_MASK_SIZE, SLIDER_MASK_SIZE, ETX_MASK_FORMAT);
   etx_img_color(mask, COLOR_THEME_FOCUS_INDEX);
   lv_obj_set_pos(mask, 1, 1);
 
@@ -69,7 +69,7 @@ MainViewSlider::MainViewSlider(Window* parent, const rect_t& rect, uint8_t idx,
   if (mask) {
     maskCanvas = lv_canvas_create(lvobj);
     etx_img_color(maskCanvas, COLOR_THEME_SECONDARY1_INDEX);
-    lv_canvas_set_buffer(maskCanvas, mask->data, mask->width, mask->height, LV_IMG_CF_ALPHA_4BIT);
+    lv_canvas_set_buffer(maskCanvas, mask->data, mask->width, mask->height, ETX_MASK_FORMAT);
 
     if (isVertical) {
       lv_obj_set_pos(maskCanvas, 2, SliderIcon::SLIDER_ICON_SIZE / 2);
@@ -103,7 +103,7 @@ MaskBitmap* MainViewSlider::getTicksMask()
     if (mask->width == w && mask->height == h) return mask;
   }
 
-  uint32_t size = mask4BitSize(w, h);
+  uint32_t size = iconMaskSize(w, h);
   MaskBitmap* mask = (MaskBitmap*)malloc(size + sizeof(MaskBitmap));
   if (!mask) {
     TRACE("Could not create Slider mask");
@@ -115,7 +115,7 @@ MaskBitmap* MainViewSlider::getTicksMask()
   memset(mask->data, 0, size);
 
   lv_obj_t* canvas = lv_canvas_create(nullptr);
-  lv_canvas_set_buffer(canvas, mask->data, w, h, LV_IMG_CF_ALPHA_4BIT);
+  lv_canvas_set_buffer(canvas, mask->data, w, h, ETX_MASK_FORMAT);
 
   lv_draw_line_dsc_t line_dsc;
   lv_draw_line_dsc_init(&line_dsc);

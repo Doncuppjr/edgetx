@@ -30,7 +30,13 @@
 #if !defined(BOOT)
 #include "window.h"
 
+#ifdef ETX_LV96
+#include "src/misc/lv_text_ap.h"
+#define _lv_txt_ap_calc_bytes_cnt lv_text_ap_strlen
+#define _lv_txt_ap_proc lv_text_ap_proc
+#else
 #include "lvgl/src/misc/lv_txt_ap.h"
+#endif
 
 // Shape Arabic text drawn through BitmapBuffer. Not needed in the bootloader
 // (its strings are never Arabic, and lv_txt_ap.c is not linked there).

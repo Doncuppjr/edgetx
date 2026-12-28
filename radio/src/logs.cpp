@@ -140,9 +140,9 @@ static void loggingWorker()
           next += due * period;
           // A late write can sample current values once. It cannot recreate
           // channel and telemetry state from expired deadlines.
-          DEBUG_TIMER_START(debugTimerLoggingWakeup);
+          PERF_START(LOGS);
           logsWrite();
-          DEBUG_TIMER_STOP(debugTimerLoggingWakeup);
+          PERF_STOP(LOGS);
           continue;
         }
         wait = next - now;

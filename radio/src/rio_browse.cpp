@@ -700,6 +700,13 @@ uint8_t applyMixFieldEdit(const uint8_t (&request)[7])
   return Applied;
 }
 
+static LimitNumVal outputLimit(uint16_t raw)
+{
+  LimitNumVal result{};
+  result.rawValue = raw;
+  return result;
+}
+
 uint32_t outputRevision(const LimitData& output, uint8_t index)
 {
   return ((rowRevision(output, index) ^ unsigned(g_model.extendedLimits)) * 16777619u) & 0xffffffu;
@@ -721,16 +728,16 @@ uint8_t applyOutputFieldEdit(const uint8_t (&request)[7])
     const int limit = outputEndpointLimit(g_model.extendedLimits);
     switch (OutputField(request[1])) {
       case Minimum:
-        if (GV_IS_GV_VALUE(output.min) || value < -limit || value > 0) return Invalid;
-        output.min = value + LIMIT_STD_MAX;
+        if (outputLimit(output.min).isSource || value < -limit || value > 0) return Invalid;
+        output.min = makeLimitNumVal(value + LIMIT_STD_MAX);
         break;
       case Maximum:
-        if (GV_IS_GV_VALUE(output.max) || value < 0 || value > limit) return Invalid;
-        output.max = value - LIMIT_STD_MAX;
+        if (outputLimit(output.max).isSource || value < 0 || value > limit) return Invalid;
+        output.max = makeLimitNumVal(value - LIMIT_STD_MAX);
         break;
       case Subtrim:
-        if (GV_IS_GV_VALUE(output.offset) || value < -LIMIT_STD_MAX || value > LIMIT_STD_MAX) return Invalid;
-        output.offset = value;
+        if (outputLimit(output.offset).isSource || value < -LIMIT_STD_MAX || value > LIMIT_STD_MAX) return Invalid;
+        output.offset = makeLimitNumVal(value);
         break;
       case Reverse:
         if (value < 0 || value > 1) return Invalid;
@@ -3980,18 +3987,18 @@ void fillOutputSpec(Row& row, uint8_t index)
 {
   const auto& output = *limitAddress(index);
   row.number(outputRevision(output, index));
-  row.signedNumber(output.min - LIMIT_STD_MAX);
-  row.signedNumber(output.max + LIMIT_STD_MAX);
-  row.signedNumber(output.offset);
+  row.signedNumber(outputLimit(output.min).value - LIMIT_STD_MAX);
+  row.signedNumber(outputLimit(output.max).value + LIMIT_STD_MAX);
+  row.signedNumber(outputLimit(output.offset).value);
   row.number(output.revert);
   row.number(outputEndpointLimit(g_model.extendedLimits));
   row.number(LIMIT_STD_MAX);
-  row.number((GV_IS_GV_VALUE(output.min) ? 0 : 1) | (GV_IS_GV_VALUE(output.max) ? 0 : 2) |
-             (GV_IS_GV_VALUE(output.offset) ? 0 : 4));
+  row.number((outputLimit(output.min).isSource ? 0 : 1) | (outputLimit(output.max).isSource ? 0 : 2) |
+             (outputLimit(output.offset).isSource ? 0 : 4));
   char text[48];
-  row.add(getValueOrGVarString(text, sizeof(text), output.min, PREC1, nullptr, -LIMIT_STD_MAX, true));
-  row.add(getValueOrGVarString(text, sizeof(text), output.max, PREC1, nullptr, LIMIT_STD_MAX, true));
-  row.add(getValueOrGVarString(text, sizeof(text), output.offset, PREC1, nullptr, 0, true));
+  row.add(getLimitNumString(text, sizeof(text), output.min, PREC1, -LIMIT_STD_MAX, true));
+  row.add(getLimitNumString(text, sizeof(text), output.max, PREC1, LIMIT_STD_MAX, true));
+  row.add(getLimitNumString(text, sizeof(text), output.offset, PREC1, 0, true));
   row.add(g_eeGeneral.currModelFilename, LEN_MODEL_FILENAME);
   row.number(output.symetrical);
 }
@@ -4609,9 +4616,9 @@ void fillRow(Row& row, uint8_t page, uint16_t index)
       const auto& output = *limitAddress(index);
       row.number(index + 1);
       row.add(output.name, LEN_CHANNEL_NAME);
-      row.add(getValueOrGVarString(text, sizeof(text), output.min, PREC1, nullptr, -LIMITS_MIN_MAX_OFFSET, true));
-      row.add(getValueOrGVarString(text, sizeof(text), output.max, PREC1, nullptr, LIMITS_MIN_MAX_OFFSET, true));
-      row.add(getValueOrGVarString(text, sizeof(text), output.offset, PREC1, nullptr, 0, true));
+      row.add(getLimitNumString(text, sizeof(text), output.min, PREC1, -LIMITS_MIN_MAX_OFFSET, true));
+      row.add(getLimitNumString(text, sizeof(text), output.max, PREC1, LIMITS_MIN_MAX_OFFSET, true));
+      row.add(getLimitNumString(text, sizeof(text), output.offset, PREC1, 0, true));
       row.number(PPM_CENTER + output.ppmCenter);
       row.number(output.symetrical);
       row.number(output.revert);

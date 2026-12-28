@@ -304,6 +304,10 @@ TEST(Lcd_colorlcd, masks)
 
   dc.clear(COLOR_THEME_SECONDARY3);
 
+#ifdef ETX_LV96
+  MaskBitmap* mask = _decompressed_mask(mask_menu_radio);
+  ASSERT_NE(mask, nullptr);
+#else
   MaskBitmap* mask4 = _decompressed_mask(mask_menu_radio);
 
   // drawBitmapPattern() needs an 8-bit mask
@@ -311,7 +315,7 @@ TEST(Lcd_colorlcd, masks)
       (MaskBitmap*)malloc(sizeof(MaskBitmap) + mask4->width * mask4->height);
   mask->width = mask4->width;
   mask->height = mask4->height;
-  int stride = mask4BitStride(mask4->width);
+  int stride = iconMaskStride(mask4->width);
   for (int y = 0; y < mask4->height; y += 1) {
     for (int x = 0; x < mask4->width; x += 1) {
       uint8_t b = mask4->data[y * stride + x / 2];
@@ -319,6 +323,7 @@ TEST(Lcd_colorlcd, masks)
     }
   }
   free(mask4);
+#endif
 
   for (int i = 0; i < LCD_W; i += mask->width) {
     for (int j = 0; j < LCD_H; j += mask->height) {

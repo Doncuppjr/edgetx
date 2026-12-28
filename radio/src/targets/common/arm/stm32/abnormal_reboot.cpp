@@ -102,7 +102,7 @@ uint32_t abnormalRebootBenchCommand()
   return RTC->BKP5R;
 }
 
-void abnormalRebootSetCmd(uint32_t command)
+void abnormalRebootSetBenchCommand(uint32_t command)
 {
   SET_BIT(PWR->CR1, PWR_CR1_DBP);
   RTC->BKP5R = command;
@@ -112,7 +112,7 @@ void abnormalRebootSetCmd(uint32_t command)
 uint32_t abnormalRebootTakeBenchCommand()
 {
   const auto command = abnormalRebootBenchCommand();
-  abnormalRebootSetCmd(0);
+  abnormalRebootSetBenchCommand(0);
   return command;
 }
 #endif

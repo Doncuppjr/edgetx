@@ -60,7 +60,7 @@ void bootloaderUF2(bool benchUpdate)
   static constexpr uint32_t USB_WRITE_SETTLE_MS = 3000;
   uint32_t completedAt = 0;
   const auto completeBenchUpdate = [] {
-    abnormalRebootSetCmd(REBOOT_CMD_BENCH_CLI);
+    abnormalRebootSetBenchCommand(REBOOT_CMD_BENCH_CLI);
   };
   if (benchUpdate) uf2_fat_preserve_bootloader();
 #endif

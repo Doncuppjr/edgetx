@@ -121,6 +121,8 @@ endif()
 PrintTargetReport("bootloader")
 
 if(BENCH_NATIVE_BIN AND CLI AND CPU_TYPE_FULL STREQUAL "STM32F407xG")
-  target_compile_options(bootloader PRIVATE -Oz)
+  target_compile_options(bootloader PRIVATE -Oz -flto)
+  # The STM32 reset handler calls these by name from inline assembly.
+  target_link_options(bootloader PRIVATE -Wl,-u,SystemInit,-u,SystemClock_Config,-u,SystemCoreClockUpdate)
   target_link_options(bootloader PRIVATE -Oz -flto -flto-partition=one -fno-inline-small-functions)
 endif()
