@@ -27,6 +27,6 @@ physical F429 testing covers startup, font loading and rendering latency.
 For CN, TW and JP, LZ4 remains the default. Add `-DETX_FONT_DEFLATE=ON`
 to the compact F429 build to use raw DEFLATE when it beats LZ4. Both
 codecs restore the same delta-filtered metadata before the font is used.
-The firmware decoder uses one shared 1,024-byte table area, serially on
+The firmware decoder uses one shared 3,328-byte table area, serially on
 font load. It writes into the existing buffer and has no per-frame cache.
 No compression settings affect the bootloader.

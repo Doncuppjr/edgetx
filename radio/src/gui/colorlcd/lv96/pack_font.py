@@ -27,11 +27,17 @@ def repack(source, deflate=False):
                                 store_size=False)
     codec = 0
     if deflate:
-        encoder = zlib.compressobj(level=9, wbits=-15)
-        alternative = encoder.compress(delta) + encoder.flush()
-        if len(alternative) < len(packed):
-            packed = alternative
-            codec = 1
+        # Keep the original stream on ties. Different block boundaries
+        # can save flash without changing the firmware decoder or assets.
+        for window, mem, level in ((15, 8, 9), (15, 9, 9), (15, 8, 8),
+                                   (15, 9, 8), (14, 7, 8), (13, 9, 9),
+                                   (12, 9, 8), (12, 6, 8), (15, 7, 9),
+                                   (13, 8, 8)):
+            encoder = zlib.compressobj(level, zlib.DEFLATED, -window, mem)
+            alternative = encoder.compress(delta) + encoder.flush()
+            if len(alternative) < len(packed):
+                packed = alternative
+                codec = 1
     check = bytearray(zlib.decompress(packed, -15) if codec else
                       lz4.block.decompress(packed, uncompressed_size=size))
     for i in range(8, limit):
