@@ -57,8 +57,14 @@ static uint32_t *panelMap(void *buf)
   return nullptr;
 }
 
+#ifdef ETX_WIDGET_TEXT_PROBE
+namespace widgetText { void damage(const lv_area_t&); }
+#endif
 void panelDamage(void *buf, const lv_area_t *area)
 {
+#ifdef ETX_WIDGET_TEXT_PROBE
+  widgetText::damage(*area);
+#endif
   auto map = panelMap(buf);
   if (!map) return;
   const lv_area_t screen = {0, 0, LCD_W - 1, LCD_H - 1};

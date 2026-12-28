@@ -475,6 +475,9 @@ void BitmapBuffer::drawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h,
 #endif
 }
 
+#ifdef ETX_WIDGET_TEXT_PROBE
+#include "widget_text.inc"
+#endif
 coord_t BitmapBuffer::drawSizedText(coord_t x, coord_t y, const char *s,
                                     uint8_t len, LcdFlags flags)
 {
@@ -516,6 +519,13 @@ coord_t BitmapBuffer::drawSizedText(coord_t x, coord_t y, const char *s,
   }
 
   lv_point_t p;
+#ifdef ETX_WIDGET_TEXT_PROBE
+  if (widgetText::draw(draw_ctx, label_draw_dsc, buffer, x, y, flags, p)) {
+    this->offsetX = offsetX;
+    this->offsetY = offsetY;
+    return pos + p.x - offsetX;
+  }
+#endif
   lv_txt_get_size(&p, buffer, font, label_draw_dsc.letter_space,
                   label_draw_dsc.line_space, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
 

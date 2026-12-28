@@ -2,6 +2,10 @@
 #include "gui/colorlcd/panel_damage.h"
 #include "render_probe.h"
 #include <atomic>
+#ifdef ETX_WIDGET_TEXT_PROBE
+namespace widgetText { void start(unsigned); void report(unsigned*); }
+static unsigned requestedCache;
+#endif
 unsigned dmaProbeMode;
 static unsigned requestedDmaMode;
 static bool requestedStock, stockRenderer;
@@ -149,6 +153,9 @@ extern "C" void rp_startloop(){
   // Switch at a frame boundary on the UI task, never mid-transfer from CLI.
   memset(dmaStats,0,sizeof(dmaStats));
   dmaProbeMode=requestedDmaMode;
+#ifdef ETX_WIDGET_TEXT_PROBE
+  widgetText::start(requestedCache);
+#endif
   stockRenderer=requestedStock;
   if (dmaProbeMode != 7) panelResetDamage();
   overdraw=requestedOverdraw;previousFrame=nullptr;
@@ -165,7 +172,12 @@ extern "C" void rp_endloop(){
  cur->v[1]=rp_time()-beginTime;cur->v[2]=rp_task()-beginCpu;
  memcpy(cur->v+70,bins,sizeof(bins));
  cur=nullptr;
- if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);if (dmaProbeMode == 8) panelResetDamage();stockRenderer=false;dmaProbeMode=0;overdraw=3;state.store(3);}
+ if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);if (dmaProbeMode == 8) panelResetDamage();stockRenderer=false;dmaProbeMode=0;overdraw=3;
+#ifdef ETX_WIDGET_TEXT_PROBE
+ widgetText::report(dmaStats);
+ widgetText::start(1);
+#endif
+ state.store(3);}
 }
 extern "C" void rp_invalidate(){
  if(!cur)return;
@@ -210,6 +222,9 @@ static int cliProbe(const char **argv){
  if(!argv[1]||argv[1][0]<'0' ||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix q stock, y stock timed, x timed, u staged without tile reuse, b original copy, k verify panel, s SW, v verify, c copy, f fill");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
  requestedOverdraw=argv[1][1]=='p'?4:argv[1][1]=='s'?0:argv[1][1]=='w'?1:argv[1][1]=='t'?2:3;
+#ifdef ETX_WIDGET_TEXT_PROBE
+ requestedCache=argv[1][1]=='n'?0:argv[1][1]=='j'?2:1;
+#endif
  requestedStock=argv[1][1]=='q' || argv[1][1]=='y';
  switch (argv[1][1]) {
    case 'y': case 'x': requestedDmaMode=9; break;

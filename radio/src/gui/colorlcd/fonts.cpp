@@ -265,8 +265,14 @@ etxLvglFont* fontTable = en_fontTable;
 
 extern void setAllFonts();
 
+#ifdef ETX_WIDGET_TEXT_PROBE
+namespace widgetText { void reset(); }
+#endif
 void setLanguageFont(int idx)
 {
+#ifdef ETX_WIDGET_TEXT_PROBE
+  widgetText::reset();
+#endif
   if (fontAllocFailed) return;
 
   if (fontTable != etxFonts[idx]) {
