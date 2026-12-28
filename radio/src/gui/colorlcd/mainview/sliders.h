@@ -70,7 +70,6 @@ class MainViewSlider : public Window
   bool isVertical;
   lv_obj_t* maskCanvas = nullptr;
   SliderIcon* sliderIcon = nullptr;
-  static std::vector<MaskBitmap*> tickMasks;
 
   void setPos();
 

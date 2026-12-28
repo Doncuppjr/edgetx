@@ -21,6 +21,9 @@
 
 #include "sliders.h"
 
+#include <cstdlib>
+#include <memory>
+
 #include "bitmaps.h"
 #include "hal/adc_driver.h"
 #include "edgetx.h"
@@ -56,7 +59,14 @@ SliderIcon::SliderIcon(Window* parent) :
   }
 }
 
-std::vector<MaskBitmap*> MainViewSlider::tickMasks;
+namespace {
+struct FreeMask {
+  void operator()(MaskBitmap* mask) const { std::free(mask); }
+};
+
+// Canvases borrow these shared masks. Release them when the cache is destroyed.
+std::vector<std::unique_ptr<MaskBitmap, FreeMask>> tickMasks;
+}  // namespace
 
 MainViewSlider::MainViewSlider(Window* parent, const rect_t& rect, uint8_t idx,
                                bool isVertical) :
@@ -98,9 +108,9 @@ MaskBitmap* MainViewSlider::getTicksMask()
     h = MASK_SHORT_DIM;
   }
 
-  for (auto mask : tickMasks) {
+  for (const auto& mask : tickMasks) {
     // TRACE("Found Mask %d %d",w,h);
-    if (mask->width == w && mask->height == h) return mask;
+    if (mask->width == w && mask->height == h) return mask.get();
   }
 
   uint32_t size = iconMaskSize(w, h);
