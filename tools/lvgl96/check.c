@@ -11,10 +11,42 @@ static void scrolled(lv_event_t* e)
   assert(p);
   delta = *p;
 }
+static unsigned draws;
+static void drawn(lv_event_t* e) { (void)e; draws++; }
+static void flush(lv_display_t* display, const lv_area_t* area, uint8_t* pixels)
+{
+  (void)area;
+  (void)pixels;
+  lv_display_flush_ready(display);
+}
+static void check_overlays(lv_display_t* display)
+{
+  static uint16_t buf[480 * 16];
+  lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+  lv_display_set_buffers(display, buf, NULL, sizeof(buf), LV_DISPLAY_RENDER_MODE_PARTIAL);
+  lv_display_set_flush_cb(display, flush);
+  lv_refr_now(display);
+  lv_obj_invalidate(lv_screen_active());
+  lv_refr_now(display);
+  lv_obj_add_event_cb(lv_layer_top(), drawn, LV_EVENT_DRAW_MAIN, NULL);
+  lv_obj_invalidate(lv_screen_active());
+  lv_refr_now(display);
+  assert(draws > 0);
+  lv_obj_t* child = lv_obj_create(lv_layer_sys());
+  lv_obj_set_size(child, 48, 24);
+  lv_obj_set_pos(child, 10, 200);
+  lv_obj_add_event_cb(child, drawn, LV_EVENT_DRAW_MAIN, NULL);
+  lv_obj_remove_event_cb(lv_layer_top(), drawn);
+  draws = 0;
+  lv_obj_invalidate(lv_screen_active());
+  lv_refr_now(display);
+  assert(draws > 0);
+  lv_obj_delete(child);
+}
 int main(void)
 {
   lv_init();
-  lv_display_create(480, 272);
+  check_overlays(lv_display_create(480, 272));
   lv_obj_enable_style_refresh(false);
   lv_obj_enable_style_refresh(false);
   lv_obj_enable_style_refresh(true);

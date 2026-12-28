@@ -11,7 +11,7 @@ d=$(mktemp -d "$base/mixed.XXXXXX")
 export src d mode
 export flags="-mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16 -ffunction-sections -fdata-sections"
 if [[ $mode == solid ]]; then
-  python3 refresh.py "$src/src/core/lv_refr.c" "$d/lv_refr.c"
+  python3 ../../radio/src/gui/colorlcd/lv96/refresh.py "$src/src/core/lv_refr.c" "$d/lv_refr.c"
 fi
 find "$src/src" -name '*.c' -print0 | xargs -0 -P16 -n1 bash -ec '
   opt=-Os
@@ -20,7 +20,7 @@ find "$src/src" -name '*.c' -print0 | xargs -0 -P16 -n1 bash -ec '
   extra=()
   if [[ $mode == solid ]]; then
     case "$0" in
-      */lv_draw_sw_blend_to_rgb565.c) extra=(-include "$PWD/solid.h");;
+      */lv_draw_sw_blend_to_rgb565.c) extra=(-include "$PWD/../../radio/src/gui/colorlcd/lv96/solid.h");;
       */core/lv_refr.c) input=$d/lv_refr.c; extra=(-I"$src/src/core");;
     esac
   fi

@@ -1,4 +1,4 @@
-"""Generate a local LVGL 9.6.1 refresh unit for the RGB565 tile benchmark."""
+"""Generate a local LVGL 9.6.1 refresh unit for EdgeTX and the tile benchmark."""
 from pathlib import Path
 import sys
 
@@ -33,4 +33,5 @@ for name in ['top', 'sys']:
             refr_obj_and_children(layer, overlay);
         }
     }""")
-target.write_text(s)
+if not target.exists() or target.read_text() != s:
+    target.write_text(s)
