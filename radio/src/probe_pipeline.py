@@ -42,4 +42,21 @@ elif source.name == 'lv_draw_sw.c':
 else:
     raise ValueError(source)
 
+if nine and sys.argv[4] == 'ON':
+    def patch(key, value):
+        global s
+        if s.count(key) != 1:
+            raise ValueError(key)
+        s = s.replace(key, value)
+
+    if source.name == 'lv_draw.c':
+        key = 'lv_draw_task_t * lv_draw_add_task('
+        patch(key, Path(__file__).with_name('fast_draw.inc').read_text() + key)
+        patch('lv_malloc_zeroed(LV_ALIGN_UP(sizeof(lv_draw_task_t), 8) + dsc_size)',
+              'etx_alloc(layer, LV_ALIGN_UP(sizeof(lv_draw_task_t), 8) + dsc_size, type)')
+        patch('    lv_free(t);', '    if((void *)t == etx_slot) etx_busy = false; else lv_free(t);')
+        patch('        lv_draw_dispatch();', '        if(!etx_dispatch(layer, t)) lv_draw_dispatch();')
+    elif source.name == 'lv_draw_sw.c':
+        s += Path(__file__).with_name('fast_sw.inc').read_text()
+
 output.write_text('#include "render_probe.h"\n' + s)

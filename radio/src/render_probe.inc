@@ -4,6 +4,8 @@
 #include <atomic>
 unsigned dmaProbeMode;
 static unsigned requestedDmaMode;
+static bool requestedStock, stockRenderer;
+extern "C" int rp_stock_renderer(){return stockRenderer;}
 static unsigned requestedOverdraw, overdraw = 3;
 extern "C" int rp_overdraw(unsigned bit){return overdraw & bit;}
 uint32_t dmaStats[6];
@@ -147,6 +149,7 @@ extern "C" void rp_startloop(){
   // Switch at a frame boundary on the UI task, never mid-transfer from CLI.
   memset(dmaStats,0,sizeof(dmaStats));
   dmaProbeMode=requestedDmaMode;
+  stockRenderer=requestedStock;
   if (dmaProbeMode != 7) panelResetDamage();
   overdraw=requestedOverdraw;previousFrame=nullptr;
   n=0;started=portGET_RUN_TIME_COUNTER_VALUE();state.store(2);
@@ -162,7 +165,7 @@ extern "C" void rp_endloop(){
  cur->v[1]=rp_time()-beginTime;cur->v[2]=rp_task()-beginCpu;
  memcpy(cur->v+70,bins,sizeof(bins));
  cur=nullptr;
- if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);if (dmaProbeMode == 8) panelResetDamage();dmaProbeMode=0;overdraw=3;state.store(3);}
+ if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);if (dmaProbeMode == 8) panelResetDamage();stockRenderer=false;dmaProbeMode=0;overdraw=3;state.store(3);}
 }
 extern "C" void rp_invalidate(){
  if(!cur)return;
@@ -204,11 +207,12 @@ static int cliProbe(const char **argv){
    return 0;
  }
  if (argv[1] && !strcmp(argv[1],"row")) return probeRow(argv[2]);
- if(!argv[1]||argv[1][0]<'0' ||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix x exclusive, u staged without tile reuse, b original copy, k verify panel, s SW, v verify, c copy, f fill");return 0;}
+ if(!argv[1]||argv[1][0]<'0' ||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix q stock, y stock timed, x timed, u staged without tile reuse, b original copy, k verify panel, s SW, v verify, c copy, f fill");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
  requestedOverdraw=argv[1][1]=='p'?4:argv[1][1]=='s'?0:argv[1][1]=='w'?1:argv[1][1]=='t'?2:3;
+ requestedStock=argv[1][1]=='q' || argv[1][1]=='y';
  switch (argv[1][1]) {
-   case 'x': requestedDmaMode=9; break;
+   case 'y': case 'x': requestedDmaMode=9; break;
    case 'b': requestedDmaMode=6; break;
    case 'k': requestedDmaMode=7; break;
    case 'u': requestedDmaMode=8; break;
