@@ -21,6 +21,9 @@
 
 /** @file Main interface layer handler for Lua API. */
 
+#ifdef ETX_ELRS_PROBE
+#include "elrs_probe.h"
+#endif
 #include <ctype.h>
 #include <stdio.h>
 #include <algorithm>
@@ -562,6 +565,9 @@ int luaLoadScriptFileToState(lua_State * L, const char * filename, const char * 
     lstatus = luaL_loadfilex(L, filenameFull, nullptr);
   }
   if (lstatus == LUA_OK) {
+#ifdef ETX_ELRS_PROBE
+    if(elrsTest::active && !strcasecmp(filename,"/SCRIPTS/TOOLS/elrs.lua"))elrsTest::loaded(filenameFull);
+#endif
     if (scriptNeedsCompile && loadFileType == 1) {
       strcpy(filenameFull + fnamelen, SCRIPT_BIN_EXT);
       luaDumpState(L, filenameFull, &fnoLuaS, (strchr(lmode, 'd') ? 0 : 1));

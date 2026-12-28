@@ -166,7 +166,13 @@ extern "C" void rp_compare(const uint16_t *buffer){
  }
  previousFrame=buffer;
 }
+#ifdef ETX_ELRS_PROBE
+#include "elrs_probe.inc"
+#endif
 extern "C" void rp_startloop(){
+#ifdef ETX_ELRS_PROBE
+ elrsTest::tick();
+#endif
  if(state.load()==1){
   mc=maxgap=lastmix=busy=irqsum=irqmax=irqn=submitted=0;mingap=0xffffffff;
   for(auto &g:gaps)g=0;
@@ -216,7 +222,10 @@ extern "C" void rp_invalidate(){
 // Read the most recently submitted RGB565 scanline outside timed runs.
 static int probeRow(const char *arg)
 {
-  const auto frame = displayed.load();
+  auto frame = displayed.load();
+#ifdef ETX_ELRS_PROBE
+  if(elrsTest::frozen) frame=elrsTest::frame;
+#endif
   if (!frame || !arg || !*arg) return 0;
   char *end;
   unsigned long y = strtoul(arg, &end, 10);
@@ -237,6 +246,9 @@ static int probeRow(const char *arg)
 static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
 #ifdef ETX_WIDGET_TEXT_PROBE
+#ifdef ETX_ELRS_PROBE
+ if(argv[1] && !strncmp(argv[1],"elrs",4))return elrsTest::cli(argv[1]);
+#endif
  if (argv[1] && !strcmp(argv[1],"period")) {
    reportSync();
    cliSerialPrint("Mixer period %u us", unsigned(getMixerSchedulerPeriod()));

@@ -31,6 +31,9 @@
 #define strncasecmp _strnicmp
 #endif
 
+#ifdef ETX_ELRS_PROBE
+#include "elrs_ui.inc"
+#endif
 lua_State *lsStandalone = nullptr;
 
 #if defined(LUA_ALLOCATOR_TRACER)
@@ -184,8 +187,11 @@ StandaloneLuaWindow::StandaloneLuaWindow(bool useLvgl, int initFn, int runFn) :
     luaL_unref(lsStandalone, LUA_REGISTRYINDEX, runFunction);
     luaLcdBuffer = nullptr;
 
+#ifdef ETX_ELRS_PROBE
+    elrsTest::active=0;
+    elrsTest::event=0;
+#endif
     luaClose(&lsStandalone);
-
     if (lcdBuffer) delete lcdBuffer;
     lcdBuffer = nullptr;
 
@@ -237,6 +243,9 @@ void StandaloneLuaWindow::checkEvents()
   LuaEventData evt;
   // Pull a new event from the buffer
   luaNextEvent(&evt);
+#ifdef ETX_ELRS_PROBE
+  if(elrsTest::active && elrsTest::event){evt.event=elrsTest::event;elrsTest::event=0;}
+#endif
   if (evt.event == EVT_KEY_LONG(KEY_EXIT)) {
     killEvents(evt.event);
     closeWindow();
@@ -254,6 +263,9 @@ void StandaloneLuaWindow::checkEvents()
       }
 #endif
 
+#ifdef ETX_ELRS_PROBE
+      if(elrsTest::active) ++elrsTest::calls;
+#endif
       if (lua_pcall(lsStandalone, inputsCount, 1, 0) != LUA_OK) {
         luaShowError();
       } else {
@@ -353,6 +365,9 @@ void StandaloneLuaWindow::clear()
 
 void StandaloneLuaWindow::luaShowError()
 {
+#ifdef ETX_ELRS_PROBE
+  if(elrsTest::active) ++elrsTest::errors;
+#endif
   if (runFunction != LUA_REFNIL) luaL_unref(lsStandalone, LUA_REGISTRYINDEX, runFunction);
   runFunction = LUA_REFNIL;
   hasError = true;

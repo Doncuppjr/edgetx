@@ -19,6 +19,9 @@
  * GNU General Public License for more details.
  */
 
+#ifdef ETX_ELRS_PROBE
+#include "elrs_probe.h"
+#endif
 #include "crossfire.h"
 #include "edgetx.h"
 #include "math.h"
@@ -406,6 +409,14 @@ void processCrossfireTelemetryFrame(uint8_t module, uint8_t* rxBuffer,
         uint32_t update_interval = getCrossfireTelemetryValue(6, rxBuffer, 4, false) / 10;
         int32_t offset = getCrossfireTelemetryValue(10, rxBuffer, 4, true) / 10;
         //TRACE("[XF] Rate: %d, Lag: %d", update_interval, offset);
+#ifdef ETX_ELRS_PROBE
+        if(module==INTERNAL_MODULE) {
+          ++elrsTest::syncs;
+          if(update_interval==1000) ++elrsTest::fast;
+          else if(update_interval==6666) ++elrsTest::slow;
+          else ++elrsTest::other;
+        }
+#endif
         getModuleSyncStatus(module).update(update_interval, offset);
       }
       break;

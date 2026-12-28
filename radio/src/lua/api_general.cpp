@@ -21,6 +21,9 @@
 
 #define LUA_LIB
 
+#ifdef ETX_ELRS_PROBE
+#include "elrs_probe.h"
+#endif
 #include <ctype.h>
 #include <stdio.h>
 #include "edgetx.h"
@@ -1276,6 +1279,9 @@ static int luaCrossfireTelemetryPop(lua_State * L)
       // length value includes the length field
       queue->pop(length);
       queue->pop(data); // command
+#ifdef ETX_ELRS_PROBE
+      if(elrsTest::active){++elrsTest::pops;if(data==0x2b)++elrsTest::params;}
+#endif
       lua_pushinteger(L, data);
       lua_newtable(L);
       for (uint8_t i=1; i<length-1; i++) {
@@ -1335,6 +1341,16 @@ static int luaCrossfireTelemetryPush(lua_State* L)
     }
 
     uint8_t length = (uint8_t)payloadLen;
+#ifdef ETX_ELRS_PROBE
+    if(elrsTest::active) {
+      if(command==0x28)++elrsTest::discovery;
+      else if(command==0x2c)++elrsTest::reads;
+      else if(command==0x2d && length==4 && lua_rawgeti(L,2,3)==LUA_TNUMBER &&
+              lua_tointeger(L,-1)==0 && lua_rawgeti(L,2,4)==LUA_TNUMBER &&
+              lua_tointeger(L,-1)==0){lua_pop(L,2);++elrsTest::polls;}
+      else {++elrsTest::blocked;lua_pushboolean(L,false);return 1;}
+    }
+#endif
 
     outputTelemetryBuffer.pushByte(MODULE_ADDRESS);
 
