@@ -78,4 +78,8 @@ typedef struct {
     const etxFontCmap* cmaps;
     const uint8_t* compressed;
     uint32_t lvglFontBufSize;
+#ifdef ETX_FONT_DELTA
+    uint8_t deflated;
+    uint8_t delta_stride;  // Zero for unmodified LZ4 blocks
+#endif
 } etxLz4Font;

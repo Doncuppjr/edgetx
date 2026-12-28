@@ -28,6 +28,9 @@
 #include "fonts.h"
 #include "lz4/lz4.h"
 #include "lz4_fonts.h"
+#ifdef ETX_FONT_DEFLATE
+#include "lv96/font_inflate.h"
+#endif
 #include "translations/tts/tts.h"
 
 #if !defined(BOOT)
@@ -47,6 +50,21 @@ struct etxLvglFont {
 };
 
 static bool fontAllocFailed = false;
+
+#if defined(ETX_LV96) && defined(SIMU)
+// The generated buffer sizes include LVGL 8 metadata. Compute the actual
+// host layout before rounding each slot, including shared language slots.
+static unsigned fontBufferSize(const etxLz4Font* font)
+{
+  unsigned bytes = sizeof(lv_font_t) + sizeof(lv_font_fmt_txt_dsc_t) +
+                   font->cmap_num * sizeof(lv_font_fmt_txt_cmap_t) +
+                   font->uncomp_size;
+  if (font->kern_classes) bytes += sizeof(lv_font_fmt_txt_kern_classes_t);
+  return bytes;
+}
+#else
+#define fontBufferSize(font) ((font)->lvglFontBufSize)
+#endif
 
 #define BUFSIZE(x) (((x) + 15) & 0xFFFFFFF0)
 
@@ -124,7 +142,7 @@ int getSize(etxLvglFont* fonts)
   int sz = 0;
   for (int i = FONT_STD_INDEX; i < FONTS_COUNT; i += 1) {
     if (fonts[i].lz4Font) {
-      sz += BUFSIZE(fonts[i].lz4Font->lvglFontBufSize);
+      sz += BUFSIZE(fontBufferSize(fonts[i].lz4Font));
     }
   }
   return sz;
@@ -135,7 +153,7 @@ uint8_t* allocBuf(etxLvglFont* fonts, uint8_t* b)
   for (int i = FONT_STD_INDEX; i < FONTS_COUNT; i += 1) {
     if (fonts[i].lz4Font) {
       fonts[i].lvglFont = (lv_font_t*)b;
-      b += BUFSIZE(fonts[i].lz4Font->lvglFontBufSize);
+      b += BUFSIZE(fontBufferSize(fonts[i].lz4Font));
     }
   }
   return b;
@@ -270,8 +288,8 @@ uint32_t getMaxFontSize(int fontIdx)
   uint32_t max = 0;
   for (int l = 0; l < LANG_COUNT; l += 1) {
     if (etxFonts[l] != en_fontTable) {
-      if (etxFonts[l][fontIdx].lz4Font->lvglFontBufSize > max)
-        max = etxFonts[l][fontIdx].lz4Font->lvglFontBufSize;
+      if (fontBufferSize(etxFonts[l][fontIdx].lz4Font) > max)
+        max = fontBufferSize(etxFonts[l][fontIdx].lz4Font);
     }
   }
   return BUFSIZE(max);
@@ -286,7 +304,7 @@ void initFontBuffers()
   for (int i = FONT_STD_INDEX; i < FONTS_COUNT; i += 1) {
     if (en_fontTable[i].lz4Font) {
       // EN data
-      sz += BUFSIZE(en_fontTable[i].lz4Font->lvglFontBufSize);
+      sz += BUFSIZE(fontBufferSize(en_fontTable[i].lz4Font));
       // Shared buf for other languages
       sz += getMaxFontSize(i);
     }
@@ -303,7 +321,7 @@ void initFontBuffers()
       if (en_fontTable[i].lz4Font) {
         // EN data
         en_fontTable[i].lvglFont = (lv_font_t*)b;
-        b += BUFSIZE(en_fontTable[i].lz4Font->lvglFontBufSize);
+        b += BUFSIZE(fontBufferSize(en_fontTable[i].lz4Font));
         // All languages except EN use the same buffer for the uncompressed data (only one active)
         cn_fontTable[i].lvglFont = (lv_font_t*)b;
         tw_fontTable[i].lvglFont = (lv_font_t*)b;
@@ -344,7 +362,7 @@ void decompressFont(int idx, etxLvglFont* fonts)
   // Init SDRAM buffer
   initFontBuffers();
   uint8_t* data = (uint8_t*)fonts[idx].lvglFont;
-  memset(data, 0, etxFont->lvglFontBufSize);
+  memset(data, 0, fontBufferSize(etxFont));
 
   // Pointer to next free area in data block
   uint8_t* next = data;
@@ -357,10 +375,12 @@ void decompressFont(int idx, etxLvglFont* fonts)
   lv_font_fmt_txt_dsc_t* lvglFontDsc = (lv_font_fmt_txt_dsc_t*)next;
   next += sizeof(lv_font_fmt_txt_dsc_t);
 
+#ifndef ETX_LV96
   // 'Create' lv_font_fmt_txt_glyph_cache_t structure
   lv_font_fmt_txt_glyph_cache_t* lvglCache =
       (lv_font_fmt_txt_glyph_cache_t*)next;
   next += sizeof(lv_font_fmt_txt_glyph_cache_t);
+#endif
 
   // 'Create' lv_font_fmt_txt_kern_classes_t structure (optional)
   lv_font_fmt_txt_kern_classes_t* lvglKernClasses = nullptr;
@@ -375,8 +395,28 @@ void decompressFont(int idx, etxLvglFont* fonts)
 
   // Decompress the compressed data into the remaining space
   // 'next' is now the start of the uncompressed data
-  LZ4_decompress_safe((const char*)etxFont->compressed, (char*)next,
-                      etxFont->comp_size, etxFont->uncomp_size);
+#ifdef ETX_FONT_DEFLATE
+  if (etxFont->deflated) {
+    if (!fontinflate::decode(etxFont->compressed, etxFont->comp_size, next,
+                             etxFont->uncomp_size)) {
+      fonts[idx].lvglFont = fonts[FONT_STD_INDEX].lvglFont;
+      fonts[idx].loaded = true;
+      return;
+    }
+  } else
+#endif
+  {
+    LZ4_decompress_safe((const char*)etxFont->compressed, (char*)next,
+                        etxFont->comp_size, etxFont->uncomp_size);
+  }
+
+#if defined(ETX_FONT_DELTA)
+  // Restore the original descriptor bytes once, before relocating pointers.
+  if (const unsigned stride = etxFont->delta_stride) {
+    for (unsigned i = stride; i < etxFont->glyph_bitmap; ++i)
+      next[i] += next[i - stride];
+  }
+#endif
 
   // Rebuild the lv_font_t structure
   // Relocate pointers
@@ -398,7 +438,9 @@ void decompressFont(int idx, etxLvglFont* fonts)
   lvglFontDsc->kern_dsc = lvglKernClasses;
   lvglFontDsc->kern_classes = etxFont->kern_classes;
   lvglFontDsc->bitmap_format = etxFont->bitmap_format;
+#ifndef ETX_LV96
   lvglFontDsc->cache = lvglCache;
+#endif
   // Fill in other properties
   lvglFontDsc->kern_scale = etxFont->kern_scale;
   lvglFontDsc->cmap_num = etxFont->cmap_num;
@@ -430,7 +472,7 @@ void decompressFont(int idx, etxLvglFont* fonts)
     lvglCmaps[i].range_length = etxFont->cmaps[i].range_length;
     lvglCmaps[i].glyph_id_start = etxFont->cmaps[i].glyph_id_start;
     lvglCmaps[i].list_length = etxFont->cmaps[i].list_length;
-    lvglCmaps[i].type = etxFont->cmaps[i].type;
+    lvglCmaps[i].type = static_cast<decltype(lvglCmaps[i].type)>(etxFont->cmaps[i].type);
   }
 
 #if defined(ENABLE_FALLBACK)
@@ -492,5 +534,12 @@ int getTextWidth(const char* s, int len, LcdFlags flags)
   auto font = getFont(flags);
   lv_coord_t letter_space = 0;
   if (!len) len = strlen(s);
+#ifdef ETX_LV96
+  lv_text_attributes_t attr{};
+  attr.letter_space = letter_space;
+  attr.text_flags = LV_TEXT_FLAG_EXPAND;
+  return lv_text_get_width(s,len,font,&attr);
+#else
   return lv_txt_get_width(s, len, font, letter_space, LV_TEXT_FLAG_EXPAND);
+#endif
 }

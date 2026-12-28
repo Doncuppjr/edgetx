@@ -219,7 +219,7 @@ void usbStop()
 }
 
 
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_NATIVE_BIN))
 extern "C" void usbSoftDisconnect();
 
 void usbDisconnectForReset()

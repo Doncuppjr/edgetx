@@ -134,7 +134,11 @@ static void startLcdRefresh(lv_disp_drv_t *disp_drv, uint16_t *buffer,
                             const rect_t &copy_area)
 {
 #if LCD_VERTICAL_INVERT
+#ifdef ETX_LV96
+  if (lv_display_get_render_mode(disp_drv) == LV_DISPLAY_RENDER_MODE_DIRECT) {
+#else
   if (disp_drv->direct_mode) {
+#endif
     // Direct mode / not inverted
     _update_frame_buffer_addr(buffer);
     return;
@@ -154,6 +158,13 @@ static void startLcdRefresh(lv_disp_drv_t *disp_drv, uint16_t *buffer,
   // Copy changes from LVGL to LCD back buffer with 180 degree rotation
   _copy_rotate_180(_back_buffer, buffer, copy_area);
 
+#ifdef ETX_LV96
+  // Record actual flushes, including split areas, without using v8 invalidation internals.
+  static std::vector<lv_area_t> pending;
+  pending.push_back({LCD_W - copy_area.x - copy_area.w,
+                     LCD_H - copy_area.y - copy_area.h,
+                     LCD_W - copy_area.x - 1, LCD_H - copy_area.y - 1});
+#endif
   // Check for last LVGL update before we need to swap buffers
   if (lv_disp_flush_is_last(disp_drv)) {
     // swap back/front buffers
@@ -169,6 +180,9 @@ static void startLcdRefresh(lv_disp_drv_t *disp_drv, uint16_t *buffer,
     _update_frame_buffer_addr(_front_buffer);
 
     // Save areas that need to be updated next time around
+#ifdef ETX_LV96
+    dma_areas.swap(pending);
+#else
     lv_disp_t* disp = _lv_refr_get_disp_refreshing();
     for(int i = 0; i < disp->inv_p; i++) {
       if(disp->inv_area_joined[i]) continue;
@@ -182,6 +196,7 @@ static void startLcdRefresh(lv_disp_drv_t *disp_drv, uint16_t *buffer,
 
       dma_areas.push_back(refr_area);
     }
+#endif
   } else {
     lv_disp_flush_ready(disp_drv);
   }

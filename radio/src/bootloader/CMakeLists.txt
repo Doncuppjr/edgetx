@@ -103,14 +103,21 @@ target_include_directories(bootloader
 
 add_custom_command(
   TARGET bootloader POST_BUILD
+  BYPRODUCTS "${CMAKE_BINARY_DIR}/bootloader.bin"
   COMMAND ${CMAKE_OBJCOPY} -O binary bootloader.elf ${CMAKE_BINARY_DIR}/bootloader.bin
 )
 
 if(Python3_FOUND)
   add_custom_command(
     TARGET bootloader POST_BUILD
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/bootloader.lbm"
     COMMAND ${PYTHON_EXECUTABLE} ${RADIO_DIRECTORY}/util/bin2lbm.py ${CMAKE_BINARY_DIR}/bootloader.bin bootloader.lbm
   )
 endif()
 
 PrintTargetReport("bootloader")
+
+if(BENCH_NATIVE_BIN AND CLI AND CPU_TYPE_FULL STREQUAL "STM32F407xG")
+  target_compile_options(bootloader PRIVATE -Oz)
+  target_link_options(bootloader PRIVATE -Oz -flto -flto-partition=one -fno-inline-small-functions)
+endif()

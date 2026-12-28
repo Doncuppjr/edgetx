@@ -685,6 +685,13 @@ if(BOOTLOADER)
 endif()
 
 add_executable(firmware ${SRC})
+if(ETX_RADIO_LV96)
+  foreach(app_target firmware board)
+    target_include_directories(${app_target} BEFORE PRIVATE "${port_dir}" "${ETX_LV96_DIR}")
+    target_compile_definitions(${app_target} PRIVATE ${port_defs} LV_MEM_SIZE=${etx_lv_pool}
+      LV_MEM_POOL_INCLUDE="etx_pool.h" LV_MEM_POOL_ALLOC=get_lvgl_mem)
+  endforeach()
+endif()
 link_libraries(firmware -lstdc++)
 add_dependencies(firmware ${RADIO_DEPENDENCIES})
 set_target_properties(firmware PROPERTIES EXCLUDE_FROM_ALL TRUE)
@@ -713,6 +720,26 @@ if(DEBUG)
 endif()
 
 set(LINKER_SCRIPT firmware.ld)
+
+if(ETX_RADIO_LV96 AND CPU_TYPE_FULL STREQUAL "STM32F429xI" AND SDRAM)
+  option(ETX_LV96_COMPACT "Size-optimize F429 application except hot drawing files" OFF)
+  if(ETX_LV96_COMPACT)
+    include("${port_dir}/compact.cmake")
+    set(USE_FW_LTO ON)
+    target_compile_options(firmware PRIVATE -Oz)
+    target_link_options(firmware PRIVATE -Oz -flto=auto -fno-inline-small-functions)
+    # Limit destination dispatch only. Image source conversion stays intact.
+    # The panel, transparent layers, masks and QR canvas use RGB565,
+    # ARGB8888, A8 and I1 respectively.
+    set_property(SOURCE "${port_out}/lv_draw_sw_blend.c" APPEND PROPERTY COMPILE_DEFINITIONS
+      LV_DRAW_SW_SUPPORT_RGB565_SWAPPED=0 LV_DRAW_SW_SUPPORT_RGB888=0
+      LV_DRAW_SW_SUPPORT_XRGB8888=0 LV_DRAW_SW_SUPPORT_ARGB8888_PREMULTIPLIED=0
+      LV_DRAW_SW_SUPPORT_L8=0 LV_DRAW_SW_SUPPORT_AL88=0)
+    if(speed_sources)
+      set_property(SOURCE ${speed_sources} APPEND PROPERTY COMPILE_OPTIONS -fno-lto -O3)
+    endif()
+  endif()
+endif()
 
 if(USE_FW_LTO)
   message("-- Use LTO to compile firmware")

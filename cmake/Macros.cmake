@@ -1,8 +1,35 @@
 find_package(Git)
 
+# stamp.h and the UF2 version are generated at configure time. Follow HEAD
+# and the current branch even when the superbuild skips its configure step.
+function(track_git_revision)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" symbolic-ref -q HEAD
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    OUTPUT_VARIABLE branch OUTPUT_STRIP_TRAILING_WHITESPACE)
+  foreach(ref IN ITEMS HEAD "${branch}" packed-refs)
+    if(ref STREQUAL "")
+      continue()
+    endif()
+    # --git-path also resolves the shared refs directory in linked worktrees.
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --git-path "${ref}"
+      WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+      OUTPUT_VARIABLE path OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(path)
+      get_filename_component(path "${path}" ABSOLUTE BASE_DIR "${PROJECT_SOURCE_DIR}")
+      if(EXISTS "${path}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+      elseif(ref STREQUAL branch)
+        # A commit on a packed branch creates a new loose ref.
+        file(GLOB loose_ref CONFIGURE_DEPENDS "${path}")
+      endif()
+    endif()
+  endforeach()
+endfunction()
+
 macro(git_id RESULT)
   set(${RESULT} 0)
   if (GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
+    track_git_revision()
     execute_process(COMMAND "${GIT_EXECUTABLE}" "--git-dir=${PROJECT_SOURCE_DIR}/.git" "rev-parse" "--short=8" "HEAD" OUTPUT_VARIABLE proc_out ERROR_VARIABLE proc_err)
     if(proc_err)
       message(WARNING "Git failed with error: ${proc_err}")

@@ -49,6 +49,10 @@
 #include "tasks/mixer_task.h"
 
 #include "cli.h"
+#if defined(BENCH_NATIVE_BIN)
+#include "stamp.h"
+#include "bench_bin.h"
+#endif
 #if defined(ANCHOR_LC3_BENCH)
 #include <atomic>
 #endif
@@ -66,7 +70,7 @@
 #define CLI_COMMAND_MAX_LEN            256
 
 // CLI receive buffer size
-#if defined(CLI_FILE_ACCESS)
+#if defined(CLI_FILE_ACCESS) || defined(BENCH_NATIVE_BIN)
 // Holds one fput block (CLI_FPUT_MAX) while the SD card is busy
 #define CLI_FPUT_MAX 4096
 #define CLI_RX_BUFFER_SIZE (CLI_FPUT_MAX + 64)
@@ -394,7 +398,7 @@ int cliLs(const char ** argv)
   return 0;
 }
 
-#if defined(CLI_FILE_ACCESS)
+#if defined(CLI_FILE_ACCESS) || defined(BENCH_NATIVE_BIN)
 #if defined(USB_SERIAL)
 void usbSerialPutc(void*, uint8_t);
 uint32_t usbSerialFreeSpace();
@@ -1277,27 +1281,105 @@ int cliMemoryInfo(const char ** argv)
 }
 #endif
 
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
-void requestBenchUf2();
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_NATIVE_BIN)) && !defined(SIMU)
+void requestBenchUpdate();
 
 void cliReportBenchFlashSaveFailure()
 {
-  cliSerialPrint("UF2 cancelled: pending settings could not be saved");
+  cliSerialPrint("Update cancelled: pending settings could not be saved");
+}
+#endif
+
+#if defined(BENCH_NATIVE_BIN)
+uint32_t benchCmd, benchExpected;
+static bool benchUsb()
+{
+  return cliSerialDriver == UsbSerialPort.uart && usbStarted() &&
+         getSelectedUsbMode() == USB_SERIAL_MODE;
+}
+static int cliBinPut(const char **argv)
+{
+  uint32_t pos, n;
+  if (!benchUsb() || !argv[1] || !argv[2] || argv[3] ||
+      !cliUInt(argv, 1, &pos) || !cliUInt(argv, 2, &n) ||
+      !n || n > CLI_FPUT_MAX || pos > FLASHSIZE - BOOTLOADER_SIZE - n)
+    return -1;
+  const char* args[] = {argv[0], BENCH_FILE, argv[1], argv[2], nullptr};
+  return cliFPut(args);
+}
+static int cliBinInfo(const char **argv)
+{
+  uint32_t n;
+  if (!benchUsb() || !argv[1] || !cliUInt(argv, 1, &n) ||
+      n > FLASHSIZE - BOOTLOADER_SIZE) return -1;
+  auto base = (const uint8_t*)FIRMWARE_ADDRESS;
+  cliSerialPrint("loader=%08lx app=%08lx result=%lu",
+      (unsigned long)~benchCrc(~0u, base, BOOTLOADER_SIZE),
+      (unsigned long)~benchCrc(~0u, base + BOOTLOADER_SIZE, n),
+      (unsigned long)RTC->BKP7R);
+  return 0;
+}
+static bool validBenchFile(uint32_t expected)
+{
+  FIL file;
+  if (f_open(&file, BENCH_FILE, FA_READ) != FR_OK) return false;
+  unsigned size = f_size(&file);
+  bool ok = size && !(size % 4096) && size <= FLASHSIZE - BOOTLOADER_SIZE;
+  uint32_t crc = ~0u;
+  alignas(4) uint8_t buf[512];
+  bool lifecycle = false;
+  unsigned seen = 0;
+  for (unsigned i = 0; ok && i < size; i += sizeof(buf)) {
+    UINT n;
+    ok = f_read(&file, buf, sizeof(buf), &n) == FR_OK && n == sizeof(buf);
+    if (!ok) break;
+    if (!i) {
+      const char board[] = "edgetx-" FLAVOUR "-";
+      bool match = false;
+      for (unsigned j = 0; j <= sizeof(buf) - sizeof(board); ++j)
+        if (!memcmp(buf+j, board, sizeof(board)-1)) match = true;
+      uint32_t vectors[2];
+      memcpy(vectors, buf, sizeof(vectors));
+      ok = match && vectors[0] == 0x10010000u && (vectors[1] & 1u) &&
+           vectors[1] >= APP_START_ADDRESS && vectors[1] < APP_START_ADDRESS + size;
+    }
+    if (!lifecycle) {
+      constexpr char marker[] = "ETXBIN1 board=" FLAVOUR " rev=";
+      for (unsigned j = 0; j < n; ++j) {
+        seen = buf[j] == marker[seen] ? seen+1 : unsigned(buf[j] == marker[0]);
+        if (seen == sizeof(marker)-1) { lifecycle = true; break; }
+      }
+    }
+    crc = benchCrc(crc, buf, n);
+  }
+  f_close(&file);
+  return ok && lifecycle && ~crc == expected;
 }
 #endif
 
 int cliReboot(const char ** argv)
 {
 #if !defined(SIMU)
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_NATIVE_BIN)) && !defined(SIMU)
+#if defined(BENCH_NATIVE_BIN)
+  if (argv[1] && (!strcmp(argv[1], "check") || !strcmp(argv[1], "bin"))) {
+    uint32_t crc;
+    if (!benchUsb() || !argv[2] || argv[3] || !cliUInt(argv, 2, &crc) ||
+        !validBenchFile(crc)) return -1;
+    benchExpected = crc;
+    benchCmd = !strcmp(argv[1], "bin") ? BIN_WRITE : BIN_CHECK;
+    cliLastLine[0] = 0;
+#else
   if (argv[1] && !strcmp(argv[1], "uf2")) {
     if (argv[2] || cliSerialDriver != UsbSerialPort.uart ||
         !usbStarted() || getSelectedUsbMode() != USB_SERIAL_MODE) return -1;
     cliSerialPrint("Rebooting into UF2");
-    requestBenchUf2();
+#endif
+    requestBenchUpdate();
     return 0;
   }
 #endif
+  if (argv[1] && strcmp(argv[1], "wdt")) return -1;
   if (argv[1] && !strcmp(argv[1], "wdt")) {
     // do a user requested watchdog test by pausing mixer thread
     pulsesStop();
@@ -1326,6 +1408,16 @@ const MemArea memAreas[] = {
 
 int cliSet(const char **argv)
 {
+#if defined(BENCH_NATIVE_BIN)
+  if (argv[1] && !strcmp(argv[1], "bench")) {
+    if (cliSerialDriver != UsbSerialPort.uart || !usbStarted() ||
+        getSelectedUsbMode() != USB_SERIAL_MODE || argv[2]) return -1;
+    cliSerialPrint("ETXBIN1 board=" FLAVOUR " rev=" GIT_STR " model=%s usb_serial=%d vcp_cli=%d throttle_warning=%d",
+                   g_model.header.name, g_eeGeneral.USBMode == USB_SERIAL_MODE,
+                   serialGetMode(SP_VCP) == UART_MODE_CLI, !g_model.disableThrottleWarning);
+    return 0;
+  }
+#endif
   if (!argv[1]) return -1;
 #if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
   if (!strcmp(argv[1], "bench")) {
@@ -2671,6 +2763,10 @@ const CliCommand cliCommands[] = {
 #endif
 #if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
   { "reboot", cliReboot, "[wdt|uf2]" },
+#elif defined(BENCH_NATIVE_BIN)
+  { "bput", cliBinPut, "<offset> <size>" },
+  { "binfo", cliBinInfo, "<size>" },
+  { "reboot", cliReboot, "[wdt|check CRC|bin CRC]" },
 #else
   { "reboot", cliReboot, "[wdt]" },
 #endif

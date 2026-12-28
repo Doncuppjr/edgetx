@@ -20,6 +20,7 @@
  */
 
 #include "boot.h"
+#include "hal/watchdog_driver.h"
 #include "firmware_files.h"
 
 #include "hal/usb_driver.h"
@@ -104,6 +105,9 @@ void bootloaderMenu()
 
   for (;;) {
 
+#if defined(BENCH_NATIVE_BIN) && !defined(SIMU)
+    WDG_RESET();
+#endif
     if (time_get_ms() - next_frame >= FRAME_INTERVAL_MS) {
       next_frame += FRAME_INTERVAL_MS;
 

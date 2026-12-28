@@ -93,6 +93,10 @@ void bootloaderInitApp()
   keysInit();
   delaysInit();
 
+#if defined(BENCH_NATIVE_BIN) && !defined(SIMU)
+  extern void benchBoot();
+  benchBoot();
+#endif
   bool boot_dfu = abnormalRebootGetCmd() == REBOOT_CMD_DFU; 
   if (!boot_dfu) {
     bool start_firmware = true;
@@ -103,6 +107,9 @@ void bootloaderInitApp()
     }
 
     start_firmware = !boardBLStartCondition();
+#if defined(BENCH_NATIVE_BIN) && !defined(SIMU)
+    if (RTC->BKP7R == 4) start_firmware = false;
+#endif
 #if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
     benchUf2Update = WAS_RESET_BY_WATCHDOG_OR_SOFTWARE() &&
                      command == REBOOT_CMD_BENCH_UF2;

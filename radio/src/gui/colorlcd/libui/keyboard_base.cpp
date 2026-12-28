@@ -48,7 +48,6 @@ static const lv_obj_class_t keyboard_class = {
     .base_class = &lv_keyboard_class,
     .constructor_cb = keyboard_constructor,
     .destructor_cb = nullptr,
-    .user_data = nullptr,
     .event_cb = nullptr,
     .width_def = 0,
     .height_def = 0,
