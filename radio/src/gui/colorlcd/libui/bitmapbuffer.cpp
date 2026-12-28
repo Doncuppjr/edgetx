@@ -30,7 +30,13 @@
 #if !defined(BOOT)
 #include "window.h"
 
+#ifdef ETX_LV96
+#include "src/misc/lv_text_ap.h"
+#define _lv_txt_ap_calc_bytes_cnt lv_text_ap_strlen
+#define _lv_txt_ap_proc lv_text_ap_proc
+#else
 #include "lvgl/src/misc/lv_txt_ap.h"
+#endif
 
 // Shape Arabic text drawn through BitmapBuffer. Not needed in the bootloader
 // (its strings are never Arabic, and lv_txt_ap.c is not linked there).
@@ -328,8 +334,13 @@ void BitmapBuffer::drawHorizontalLineAbs(coord_t x, coord_t y, coord_t w,
   if (opacity == OPACITY_MAX) return;
 
   if (draw_ctx) {
+#ifdef ETX_LV96
+    x += draw_ctx->buf_area.x1;
+    y += draw_ctx->buf_area.y1;
+#else
     x += draw_ctx->buf_area->x1;
     y += draw_ctx->buf_area->y1;
+#endif
   }
 
   lv_draw_line_dsc_t line_dsc;
@@ -372,8 +383,13 @@ void BitmapBuffer::drawVerticalLine(coord_t x, coord_t y, coord_t h,
   if (!applyClippingRect(x, y, w, h)) return;
 
   if (draw_ctx) {
+#ifdef ETX_LV96
+    x += draw_ctx->buf_area.x1;
+    y += draw_ctx->buf_area.y1;
+#else
     x += draw_ctx->buf_area->x1;
     y += draw_ctx->buf_area->y1;
+#endif
   }
 
   lv_draw_line_dsc_t line_dsc;
@@ -448,8 +464,13 @@ void BitmapBuffer::drawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h,
   rect_dsc.bg_color = makeLvColor(flags);
 
   if (draw_ctx) {
+#ifdef ETX_LV96
+    x += draw_ctx->buf_area.x1;
+    y += draw_ctx->buf_area.y1;
+#else
     x += draw_ctx->buf_area->x1;
     y += draw_ctx->buf_area->y1;
+#endif
   }
 
   lv_area_t coords = {
@@ -464,6 +485,35 @@ void BitmapBuffer::drawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h,
   }
 #if !defined(BOOT)
   else if (canvas) {
+#if defined(ETX_LV96)
+    // LVGL 8 rounded the alpha to eight-step increments, then divided
+    // premultiplied channels by 255. LVGL 9's /32 mix drifts on overlaps.
+    auto* buf = lv_canvas_get_draw_buf(canvas);
+    if (opacity > 0 && opacity < OPACITY_MAX && buf &&
+        buf->header.cf == LV_COLOR_FORMAT_RGB565) {
+      const unsigned alpha = (rect_dsc.bg_opa + 4u) & ~7u;
+      const unsigned inv = 255u - alpha;
+      const uint16_t fg = COLOR_VAL(flags);
+      RGB_SPLIT(fg, r, g, b);
+      uint16_t last = fg, result = fg;
+      for (int row = y; row < y + h; ++row) {
+        auto* line = buf->data + row * buf->header.stride;
+        auto* dst = reinterpret_cast<uint16_t*>(line) + x;
+        for (int col = 0; col < w; ++col) {
+          if (dst[col] != last) {
+            last = dst[col];
+            RGB_SPLIT(last, br, bg, bb);
+            result = RGB_JOIN((r * alpha + br * inv) / 255u,
+                              (g * alpha + bg * inv) / 255u,
+                              (b * alpha + bb * inv) / 255u);
+          }
+          dst[col] = result;
+        }
+      }
+      lv_obj_invalidate(canvas);
+      return;
+    }
+#endif
     lv_canvas_draw_rect(canvas, coords.x1, coords.y1, coords.x2 - coords.x1 + 1,
                         coords.y2 - coords.y1 + 1, &rect_dsc);
   }
@@ -526,13 +576,18 @@ coord_t BitmapBuffer::drawSizedText(coord_t x, coord_t y, const char *s,
       lv_color_make(GET_RED(color), GET_GREEN(color), GET_BLUE(color));
 
   if (draw_ctx) {
+#ifdef ETX_LV96
+    x += draw_ctx->buf_area.x1;
+    y += draw_ctx->buf_area.y1;
+#else
     x += draw_ctx->buf_area->x1;
     y += draw_ctx->buf_area->y1;
+#endif
   }
 
   lv_point_t p;
   lv_txt_get_size(&p, buffer, font, label_draw_dsc.letter_space,
-                  label_draw_dsc.line_space, LV_COORD_MAX, 0);
+                  label_draw_dsc.line_space, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
 
   lv_coord_t lv_x = (lv_coord_t)x;
   lv_coord_t lv_y = (lv_coord_t)y;
@@ -584,6 +639,7 @@ coord_t BitmapBuffer::drawText(coord_t x, coord_t y, const char* s, LcdFlags fla
 // background color
 void BitmapBuffer::resizeToLVGL(coord_t w, coord_t h)
 {
+#ifndef ETX_LV96
   // Scale values from ARGB4444 to RGB565 with alpha
   static uint8_t rbcnv[16] = {0,  2,  4,  6,  8,  10, 12, 14,
                               17, 19, 21, 23, 25, 27, 29, 31};
@@ -591,6 +647,7 @@ void BitmapBuffer::resizeToLVGL(coord_t w, coord_t h)
                              34, 38, 42, 46, 50, 55, 59, 63};
   static uint8_t alpha[16] = {0, 17, 34, 51, 68, 85, 102, 119,
                               136, 153, 170, 187, 204, 221, 238, 255};
+#endif
 
   float vscale = float(h) / (float)height();
   float hscale = float(w) / (float)width();
@@ -606,8 +663,13 @@ void BitmapBuffer::resizeToLVGL(coord_t w, coord_t h)
     scaledh = height() * scale;
   }
 
+#ifdef ETX_LV96
+  constexpr int pixelBytes = 4;
+#else
+  constexpr int pixelBytes = 3;
+#endif
   uint8_t *ndata =
-      (uint8_t *)malloc(align32(scaledw * scaledh * 3));
+      (uint8_t *)malloc(align32(scaledw * scaledh * pixelBytes));
 
   if (ndata) {
     uint8_t *dst = ndata;
@@ -615,17 +677,25 @@ void BitmapBuffer::resizeToLVGL(coord_t w, coord_t h)
       pixel_t *src = &data[(coord_t)(i / scale) * width()];
       for (int j = 0; j < scaledw; j += 1) {
         ARGB_SPLIT(src[(coord_t)(j / scale)], a, r, g, b);
+#ifdef ETX_LV96
+        *dst++ = b * 17;
+        *dst++ = g * 17;
+        *dst++ = r * 17;
+        *dst++ = a * 17;
+
+#else
         auto c = RGB_JOIN(rbcnv[r], gcnv[g], rbcnv[b]);
         *dst++ = c & 0xFF;
         *dst++ = c >> 8;
         *dst++ = alpha[a];
+#endif
       }
     }
 
-    delete data;
+    free(data);
     data = (pixel_t*)ndata;
     _width = scaledw;
     _height = scaledh;
-    data_end = data + ((scaledw * scaledh * 3 + 1) / 2);
+    data_end = data + ((scaledw * scaledh * pixelBytes + 1) / 2);
   }
 }

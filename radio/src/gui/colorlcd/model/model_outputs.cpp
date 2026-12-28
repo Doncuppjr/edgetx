@@ -32,6 +32,8 @@
 #include "output_edit.h"
 #include "toggleswitch.h"
 
+#include "row_draw.h"
+
 #define SET_DIRTY() storageDirty(EE_MODEL)
 
 #define ETX_STATE_MINMAX_BOLD LV_STATE_USER_1
@@ -47,6 +49,25 @@ class OutputLineButton : public ListLineButton
   lv_obj_t* center = nullptr;
   StaticIcon* curve = nullptr;
 
+#ifdef ETX_LV96
+  struct Fields {
+    std::string low, high, offset, center;
+    int direction = 0;
+  };
+  std::unique_ptr<Fields> fields;
+  void drawFields(lv_event_t* e)
+  {
+    RowDrawing row(e, lvobj);
+    auto normal = getFont(FONT(STD));
+    auto bold = getFont(FONT(BOLD));
+    auto h = EdgeTxStyles::STD_FONT_HEIGHT;
+    row.field(fields->low, MIN_X, MIN_Y, MIN_W, h, fields->direction < 0 ? bold : normal, LV_TEXT_ALIGN_RIGHT);
+    row.field(fields->high, MAX_X, MAX_Y, MAX_W, h, fields->direction > 0 ? bold : normal, LV_TEXT_ALIGN_RIGHT);
+    row.field(fields->offset, OFF_X, OFF_Y, OFF_W, h, normal, LV_TEXT_ALIGN_RIGHT);
+    row.field(fields->center, CTR_X, CTR_Y, CTR_W, h, normal, LV_TEXT_ALIGN_RIGHT);
+  }
+#endif
+
   void delayedInit() override
   {
     lv_obj_enable_style_refresh(false);
@@ -61,28 +82,38 @@ class OutputLineButton : public ListLineButton
     lv_obj_set_style_text_line_space(source, -PAD_THREE, ETX_STATE_NAME_FONT_SMALL);
 #endif
 
-    min = etx_label_create(lvobj);
-    etx_obj_add_style(min, styles->text_align_right, LV_PART_MAIN);
-    etx_font(min, FONT_BOLD_INDEX, ETX_STATE_MINMAX_BOLD);
-    lv_obj_set_pos(min, MIN_X, MIN_Y);
-    lv_obj_set_size(min, MIN_W, EdgeTxStyles::STD_FONT_HEIGHT);
+#ifdef ETX_LV96
+    if (useRowDrawing()) {
+      fields.reset(new Fields{});
+      lv_obj_add_event_cb(lvobj, [](lv_event_t* e) {
+        static_cast<OutputLineButton*>(lv_event_get_user_data(e))->drawFields(e);
+      }, LV_EVENT_DRAW_MAIN, this);
+    } else
+#endif
+    {
+      min = etx_label_create(lvobj);
+      etx_obj_add_style(min, styles->text_align_right, LV_PART_MAIN);
+      etx_font(min, FONT_BOLD_INDEX, ETX_STATE_MINMAX_BOLD);
+      lv_obj_set_pos(min, MIN_X, MIN_Y);
+      lv_obj_set_size(min, MIN_W, EdgeTxStyles::STD_FONT_HEIGHT);
 
-    max = etx_label_create(lvobj);
-    etx_obj_add_style(max, styles->text_align_right, LV_PART_MAIN);
-    etx_font(max, FONT_BOLD_INDEX, ETX_STATE_MINMAX_BOLD);
-    lv_obj_set_pos(max, MAX_X, MAX_Y);
-    lv_obj_set_size(max, MAX_W, EdgeTxStyles::STD_FONT_HEIGHT);
+      max = etx_label_create(lvobj);
+      etx_obj_add_style(max, styles->text_align_right, LV_PART_MAIN);
+      etx_font(max, FONT_BOLD_INDEX, ETX_STATE_MINMAX_BOLD);
+      lv_obj_set_pos(max, MAX_X, MAX_Y);
+      lv_obj_set_size(max, MAX_W, EdgeTxStyles::STD_FONT_HEIGHT);
 
-    offset = etx_label_create(lvobj);
-    etx_obj_add_style(offset, styles->text_align_right, LV_PART_MAIN);
-    lv_obj_set_pos(offset, OFF_X, OFF_Y);
-    lv_obj_set_size(offset, OFF_W, EdgeTxStyles::STD_FONT_HEIGHT);
+      offset = etx_label_create(lvobj);
+      etx_obj_add_style(offset, styles->text_align_right, LV_PART_MAIN);
+      lv_obj_set_pos(offset, OFF_X, OFF_Y);
+      lv_obj_set_size(offset, OFF_W, EdgeTxStyles::STD_FONT_HEIGHT);
 
-    center = etx_label_create(lvobj);
-    etx_obj_add_style(center, styles->text_align_right, LV_PART_MAIN);
-    lv_obj_set_pos(center, CTR_X, CTR_Y);
-    lv_obj_set_size(center, CTR_W, EdgeTxStyles::STD_FONT_HEIGHT);
+      center = etx_label_create(lvobj);
+      etx_obj_add_style(center, styles->text_align_right, LV_PART_MAIN);
+      lv_obj_set_pos(center, CTR_X, CTR_Y);
+      lv_obj_set_size(center, CTR_W, EdgeTxStyles::STD_FONT_HEIGHT);
 
+    }
     revert = lv_img_create(lvobj);
     lv_img_set_src(revert, LV_SYMBOL_SHUFFLE);
     lv_obj_set_pos(revert, REV_X, REV_Y);
@@ -144,17 +175,37 @@ class OutputLineButton : public ListLineButton
 
     char s[32];
     getLimitNumString(s, sizeof(s), output->min, PREC1,
-                      -LIMITS_MIN_MAX_OFFSET, true);
-    lv_label_set_text(min, s);
+                         -LIMITS_MIN_MAX_OFFSET, true);
+#ifdef ETX_LV96
+    if (fields) fields->low = s;
+    else
+#endif
+      lv_label_set_text(min, s);
 
     getLimitNumString(s, sizeof(s), output->max, PREC1,
-                      +LIMITS_MIN_MAX_OFFSET, true);
-    lv_label_set_text(max, s);
+                         +LIMITS_MIN_MAX_OFFSET, true);
+#ifdef ETX_LV96
+    if (fields) fields->high = s;
+    else
+#endif
+      lv_label_set_text(max, s);
 
     getLimitNumString(s, sizeof(s), output->offset, PREC1, 0, true);
-    lv_label_set_text(offset, s);
+#ifdef ETX_LV96
+    if (fields) fields->offset = s;
+    else
+#endif
+      lv_label_set_text(offset, s);
 
-    lv_label_set_text_fmt(center, "%d%s", PPM_CENTER + output->ppmCenter,
+#ifdef ETX_LV96
+    if (fields) {
+      snprintf(s, sizeof(s), "%d%s", PPM_CENTER + output->ppmCenter,
+               output->symetrical ? " =" : CHAR_DELTA);
+      fields->center = s;
+      lv_obj_invalidate(lvobj);
+    } else
+#endif
+      lv_label_set_text_fmt(center, "%d%s", PPM_CENTER + output->ppmCenter,
                           output->symetrical ? " =" : CHAR_DELTA);
 
     curve->show(output->curve);
@@ -207,6 +258,16 @@ class OutputLineButton : public ListLineButton
 
       int chanVal = calcRESXto100(ex_chans[index]);
 
+#ifdef ETX_LV96
+      if (fields) {
+        int direction = (chanVal > DEADBAND) - (chanVal < -DEADBAND);
+        if (direction != fields->direction) {
+          fields->direction = direction;
+          lv_obj_invalidate(lvobj);
+        }
+        return;
+      }
+#endif
       if (chanVal < -DEADBAND) {
         lv_obj_add_state(min, ETX_STATE_MINMAX_BOLD);
       } else {

@@ -152,7 +152,31 @@ StandaloneLuaWindow::StandaloneLuaWindow(bool useLvgl, int initFn, int runFn) :
     lv_label_set_text(lbl, STR_LOADING);
   } else {
     lcdBuffer = new BitmapBuffer(BMP_RGB565, LCD_W, LCD_H);
+#ifdef ETX_LV96
+    auto canvas = lcdBuffer->addCanvas(this);
+    // The legacy tool owns an opaque screen-sized canvas. Its transparent
+    // object style must not force painting the solid window underneath.
+    lv_obj_add_event_cb(canvas, [](lv_event_t* e) {
+      auto obj = lv_event_get_current_target(e);
+      auto info = static_cast<lv_cover_check_info_t*>(lv_event_get_param(e));
+      auto img = lv_canvas_get_img(obj);
+      if (!info || !info->area || info->res == LV_COVER_RES_MASKED ||
+          !img || img->header.cf != LV_COLOR_FORMAT_RGB565 ||
+          img->header.w != LCD_W || img->header.h != LCD_H ||
+          lv_image_get_rotation(obj) || lv_image_get_scale_x(obj) != LV_SCALE_NONE ||
+          lv_image_get_scale_y(obj) != LV_SCALE_NONE ||
+          lv_obj_get_style_opa(obj, LV_PART_MAIN) != LV_OPA_COVER ||
+          lv_obj_get_style_image_opa(obj, LV_PART_MAIN) != LV_OPA_COVER)
+        return;
+      lv_area_t bounds;
+      lv_obj_get_content_coords(obj, &bounds);
+      if (lv_area_get_width(&bounds) == LCD_W && lv_area_get_height(&bounds) == LCD_H &&
+          lv_area_is_in(info->area, &bounds, 0))
+        info->res = LV_COVER_RES_COVER;
+    }, LV_EVENT_COVER_CHECK, nullptr);
+#else
     lcdBuffer->addCanvas(this);
+#endif
 
     lcdBuffer->clear();
     lcdBuffer->drawText(LCD_W / 2, LCD_H / 2 - EdgeTxStyles::STD_FONT_HEIGHT, STR_LOADING,
@@ -185,7 +209,6 @@ StandaloneLuaWindow::StandaloneLuaWindow(bool useLvgl, int initFn, int runFn) :
     luaLcdBuffer = nullptr;
 
     luaClose(&lsStandalone);
-
     if (lcdBuffer) delete lcdBuffer;
     lcdBuffer = nullptr;
 

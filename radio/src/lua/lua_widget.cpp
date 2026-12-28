@@ -205,8 +205,13 @@ void LuaWidget::redraw_cb(lv_event_t* e)
     lv_draw_ctx_t* draw_ctx = lv_event_get_draw_ctx(e);
 
     lv_area_t a, clipping, obj_coords;
+#ifdef ETX_LV96
+    a = draw_ctx->buf_area;
+    clipping = draw_ctx->_clip_area;
+#else
     lv_area_copy(&a, draw_ctx->buf_area);
     lv_area_copy(&clipping, draw_ctx->clip_area);
+#endif
     lv_obj_get_coords(target, &obj_coords);
 
     auto w = a.x2 - a.x1 + 1;
@@ -215,7 +220,11 @@ void LuaWidget::redraw_cb(lv_event_t* e)
     TRACE_WINDOWS("Draw %s", widget->getWindowDebugString().c_str());
 
     BitmapBuffer buf = {BMP_RGB565, (uint16_t)w, (uint16_t)h,
+#ifdef ETX_LV96
+                        (uint16_t*)draw_ctx->draw_buf->data};
+#else
                         (uint16_t*)draw_ctx->buf};
+#endif
 
     buf.setDrawCtx(draw_ctx);
 

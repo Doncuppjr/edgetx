@@ -510,8 +510,13 @@ void BitmapBuffer::drawFilledCircle(coord_t x, coord_t y, coord_t radius,
   rect_dsc.radius = LV_RADIUS_CIRCLE;
 
   if (draw_ctx) {
+#ifdef ETX_LV96
+    x += draw_ctx->buf_area.x1;
+    y += draw_ctx->buf_area.y1;
+#else
     x += draw_ctx->buf_area->x1;
     y += draw_ctx->buf_area->y1;
+#endif
   }
 
   lv_area_t coords = {
@@ -546,8 +551,13 @@ void BitmapBuffer::drawCircle(coord_t x, coord_t y, coord_t radius,
   rect_dsc.radius = LV_RADIUS_CIRCLE;
 
   if (draw_ctx) {
+#ifdef ETX_LV96
+    x += draw_ctx->buf_area.x1;
+    y += draw_ctx->buf_area.y1;
+#else
     x += draw_ctx->buf_area->x1;
     y += draw_ctx->buf_area->y1;
+#endif
   }
 
   lv_area_t coords = {
@@ -717,8 +727,13 @@ void BitmapBuffer::drawAnnulusSector(coord_t x, coord_t y,
 
   if (draw_ctx) {
     lv_point_t p;
+#ifdef ETX_LV96
+    p.x = x + draw_ctx->buf_area.x1;
+    p.y = y + draw_ctx->buf_area.y1;
+#else
     p.x = x + draw_ctx->buf_area->x1;
     p.y = y + draw_ctx->buf_area->y1;
+#endif
     lv_draw_arc(draw_ctx, &arc_dsc, &p, externalRadius, startAngle, endAngle);
   }
 #if !defined(BOOT)

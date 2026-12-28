@@ -151,7 +151,6 @@ const lv_obj_class_t window_base_class = {
     .base_class = &lv_obj_class,
     .constructor_cb = nullptr,
     .destructor_cb = nullptr,
-    .user_data = nullptr,
     .event_cb = nullptr,
     .width_def = LV_DPI_DEF,
     .height_def = LV_DPI_DEF,
@@ -187,6 +186,7 @@ void Window::eventHandler(lv_event_t *e)
       // exclude pointer based scrolling (only focus scrolling)
       if (!lv_obj_is_scrolling(target) && ((windowFlags & NO_FORCED_SCROLL) == 0)) {
         lv_point_t *p = (lv_point_t *)lv_event_get_param(e);
+        if (!p) break;
         lv_coord_t scroll_y = lv_obj_get_scroll_y(target);
         lv_coord_t scroll_bottom = lv_obj_get_scroll_bottom(target);
 

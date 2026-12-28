@@ -53,7 +53,6 @@ static const lv_obj_class_t table_class = {
     .base_class = &lv_table_class,
     .constructor_cb = table_constructor,
     .destructor_cb = nullptr,
-    .user_data = nullptr,
     .event_cb = TableField::table_event,
     .width_def = 0,
     .height_def = 0,
@@ -103,6 +102,20 @@ void TableField::table_event(const lv_obj_class_t* class_p, lv_event_t* e)
             }
           }
         } break;
+#ifdef ETX_LV96
+        case LV_EVENT_DRAW_TASK_ADDED: {
+          auto task = lv_event_get_draw_task(e);
+          auto label = lv_draw_task_get_label_dsc(task);
+          if (!label || label->base.part != LV_PART_ITEMS || label->base.obj != obj) break;
+          auto row = label->base.id1, col = label->base.id2;
+          lv_area_t area;
+          lv_draw_task_get_area(task, &area);
+          lv_obj_draw_part_dsc_t part{label->base.layer, &area, label, nullptr,
+                                      row * lv_table_get_column_count(obj) + col};
+          tf->onDrawBegin(row, col, &part);
+          tf->onDrawEnd(row, col, &part);
+        } break;
+#else
         case LV_EVENT_DRAW_PART_BEGIN: {
           lv_obj_draw_part_dsc_t* dsc = lv_event_get_draw_part_dsc(e);
           if (dsc->part == LV_PART_ITEMS) {
@@ -125,6 +138,7 @@ void TableField::table_event(const lv_obj_class_t* class_p, lv_event_t* e)
             }
           }
         } break;
+#endif
         case LV_EVENT_DRAW_POST: {
           bool has_focus = lv_obj_has_state(obj, LV_STATE_FOCUS_KEY);
           bool is_edited =
@@ -179,6 +193,9 @@ TableField::TableField(Window* parent, const rect_t& rect) :
 {
   setWindowFlag(OPAQUE);
 
+#ifdef ETX_LV96
+  lv_obj_add_flag(lvobj,LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
+#endif
   lv_table_set_col_cnt(lvobj, 1);
 
   onClosing([=]() {

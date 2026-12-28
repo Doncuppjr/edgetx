@@ -50,6 +50,7 @@ class BitmapBuffer
 
   ~BitmapBuffer();
 
+  const lv_draw_ctx_t* getDrawCtx() const { return draw_ctx; }
   void setDrawCtx(lv_draw_ctx_t* ctx) { draw_ctx = ctx; }
 
   void setData(uint16_t* d);

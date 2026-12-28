@@ -203,6 +203,10 @@ void etx_img_color(lv_obj_t* obj, LcdColorIndex colorIdx,
 lv_obj_t* etx_label_create(lv_obj_t* parent, FontIndex fontIdx = FONT_STD_INDEX);
 lv_obj_t* etx_label_create(Window* parent, FontIndex fontIdx);
 
+#ifdef ETX_LV96
+#define LV_STYLE_CONST_MULTI_INIT LV_STYLE_CONST_INIT
+#define LV_STYLE_CONST_SINGLE_INIT(var, key, val) const lv_style_t var = [] { static const lv_style_const_prop_t props[] = {{.prop=key, .value={.num=val}},LV_STYLE_CONST_PROPS_END}; LV_STYLE_CONST_INIT(style,props); return style; }()
+#else
 // Create a style with a single property
 #define LV_STYLE_CONST_SINGLE_INIT(var_name, prop, value)               \
   const lv_style_t var_name = {.v_p = {.value1 = {.num = value}},       \
@@ -218,6 +222,7 @@ lv_obj_t* etx_label_create(Window* parent, FontIndex fontIdx);
                                .has_group = 0xFF,                  \
                                .prop_cnt = (sizeof(prop_array) / sizeof((prop_array)[0]))}
 
+#endif
 extern const lv_obj_class_t window_base_class;
 extern const lv_obj_class_t field_edit_class;
 extern const lv_obj_class_t button_class;
