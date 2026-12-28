@@ -1,7 +1,9 @@
 // Direct RGB565 display buffers and wallpapers share external memory. Batch
 // reads and writes through internal SRAM to reduce SDRAM bus turnarounds.
 // Only the synchronous display blend callback owns the scratch buffer.
+#ifndef ETX_PANEL_96
 #include <lvgl/src/draw/sw/lv_draw_sw.h>
+#endif
 #ifdef LIVE_RENDER_PROBE
 #include "render_probe.h"
 extern unsigned dmaProbeMode;
@@ -45,8 +47,13 @@ static uint32_t *panelMap(void *buf)
 #ifdef LIVE_RENDER_PROBE
   if (dmaProbeMode == 8) return nullptr;
 #endif
+#ifdef ETX_PANEL_96
+  if (buf == LCD_FIRST_FRAME_BUFFER) return dirty[0];
+  if (buf == LCD_SECOND_FRAME_BUFFER) return dirty[1];
+#else
   if (buf == disp_buf.buf1) return dirty[0];
   if (buf == disp_buf.buf2) return dirty[1];
+#endif
   return nullptr;
 }
 
@@ -56,13 +63,18 @@ void panelDamage(void *buf, const lv_area_t *area)
   if (!map) return;
   const lv_area_t screen = {0, 0, LCD_W - 1, LCD_H - 1};
   lv_area_t a;
+#ifdef ETX_PANEL_96
+  if (!lv_area_intersect(&a, area, &screen)) return;
+#else
   if (!_lv_area_intersect(&a, area, &screen)) return;
+#endif
   const uint32_t bits = (UINT32_MAX << (a.x1 / tileWidth)) &
                         (UINT32_MAX >> (31 - a.x2 / tileWidth));
   for (unsigned y = a.y1 / tileHeight; y <= a.y2 / tileHeight; ++y)
     map[y] |= bits;
 }
 
+#ifndef ETX_PANEL_96
 static void panelSync(lv_draw_ctx_t *ctx, void *dst, lv_coord_t stride,
                       const lv_area_t *area, void *src, lv_coord_t srcStride,
                       const lv_area_t *srcArea)
@@ -70,6 +82,8 @@ static void panelSync(lv_draw_ctx_t *ctx, void *dst, lv_coord_t stride,
   panelDamage(dst, area);
   lv_draw_sw_buffer_copy(ctx, dst, stride, area, src, srcStride, srcArea);
 }
+
+#endif
 
 static void stagedCopy(uint8_t *dst, const uint8_t *src, size_t bytes)
 {
@@ -123,6 +137,9 @@ void panelResetDamage()
 
 #endif
 
+#ifdef ETX_PANEL_96
+#include "lv96/panel.inc"
+#else
 static bool copyPanelRows(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
 {
   if (!d->src_buf || d->opa < LV_OPA_MAX || d->mask_buf ||
@@ -202,3 +219,5 @@ static void panelBlend(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *d)
 #endif
   lv_draw_sw_blend_basic(ctx, d);
 }
+
+#endif

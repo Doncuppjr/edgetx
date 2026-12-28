@@ -156,7 +156,14 @@ bool MainWindow::setBackgroundImage(std::string& fileName)
 
   if (backgroundBitmap) {
     auto canvas = backgroundBitmap->addCanvas(this);
+#ifdef ETX_PANEL_96
+    const auto image = lv_canvas_get_img(canvas);
+    panelWallpaper(image && image->header.w == LCD_W && image->header.h == LCD_H &&
+                   image->header.cf == LV_COLOR_FORMAT_RGB565 && image->header.stride == LCD_W * 2
+                       ? image->data : nullptr);
+#else
     panelWallpaper(lv_canvas_get_img(canvas)->data);
+#endif
     lv_obj_move_background(canvas);
     lv_obj_add_event_cb(canvas, wallpaperCover, LV_EVENT_COVER_CHECK, nullptr);
     return true;

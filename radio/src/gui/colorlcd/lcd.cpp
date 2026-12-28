@@ -225,7 +225,7 @@ static void init_lvgl_disp_drv()
 #endif
 
 #include "panel_damage.h"
-#ifdef ETX_PANEL_COPY
+#if defined(ETX_PANEL_COPY) || defined(ETX_PANEL_96)
 #include "panel_copy.inc"
 #endif
 
@@ -254,6 +254,9 @@ void lcdInitDisplayDriver()
   backlightInit();
 
   init_lvgl_disp_drv();
+#ifdef ETX_PANEL_96
+  trackDisplay = lv_display_get_render_mode(disp_drv) == LV_DISPLAY_RENDER_MODE_DIRECT;
+#endif
 
   // Register the driver and save the created display object
 #ifndef ETX_LV96
