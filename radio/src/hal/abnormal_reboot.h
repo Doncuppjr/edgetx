@@ -44,7 +44,7 @@ uint32_t abnormalRebootGetCause();
 // Retrieve last reboot command
 uint32_t abnormalRebootGetCmd();
 
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))
 constexpr uint32_t REBOOT_CMD_BENCH_UF2 = 0x32465542;  // "BUF2"
 constexpr uint32_t REBOOT_CMD_BENCH_CLI = 0x494c4342;  // "BCLI"
 void abnormalRebootSetCmd(uint32_t command);

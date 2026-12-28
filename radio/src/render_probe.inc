@@ -250,7 +250,7 @@ extern "C" void rp_endloop(){
 extern "C" void rp_invalidate(){
  if(!cur)return;
  rp_screen(mode,n,0);if(mode==1||mode==4||mode==6||mode==8)lv_obj_invalidate(lv_scr_act());
- if(mode==2){lv_area_t a={0,200,799,239};
+ if(mode==2){lv_area_t a={0,LCD_H/2-40,LCD_W-1,LCD_H/2-1};
 #ifdef ETX_LV96
    lv_inv_area(lv_display_get_default(), &a);
 #else

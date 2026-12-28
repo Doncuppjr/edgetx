@@ -68,13 +68,13 @@ __weak bool boardBLStartCondition() { return false; }
 __weak void boardBLPreJump() {}
 __weak void boardBLInit() {}
 
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))
 static bool benchUf2Update = false;
 #endif
 
 void bootloaderInitApp()
 {
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))
   const auto command = abnormalRebootBenchCommand();
   if (WAS_RESET_BY_WATCHDOG_OR_SOFTWARE() &&
       (command == REBOOT_CMD_BENCH_UF2 || command == REBOOT_CMD_BENCH_CLI)) {
@@ -110,7 +110,7 @@ void bootloaderInitApp()
 #if defined(BENCH_NATIVE_BIN) && !defined(SIMU)
     if (RTC->BKP7R == 4) start_firmware = false;
 #endif
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))
     benchUf2Update = WAS_RESET_BY_WATCHDOG_OR_SOFTWARE() &&
                      command == REBOOT_CMD_BENCH_UF2;
     if (benchUf2Update) {
@@ -171,7 +171,7 @@ int  bootloaderMain()
 #if !defined(FIRMWARE_FORMAT_UF2)
   bootloaderMenu();
 #else
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2)) && !defined(SIMU)
   bootloaderUF2(benchUf2Update);
 #else
   bootloaderUF2();

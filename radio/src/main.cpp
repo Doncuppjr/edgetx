@@ -49,7 +49,7 @@
 #include "cli.h"
 #endif
 
-#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_NATIVE_BIN)) && defined(CLI) && !defined(SIMU)
+#if ((((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))) || defined(BENCH_NATIVE_BIN)) && defined(CLI) && !defined(SIMU)
 #include <atomic>
 #if defined(BENCH_NATIVE_BIN)
 #include "bench_bin.h"
@@ -180,7 +180,7 @@ class UsbSDConnected : public Window
 static UsbSDConnected* usbConnectedWindow = nullptr;
 #endif
 
-#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_NATIVE_BIN)) && defined(CLI) && !defined(SIMU)
+#if ((((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))) || defined(BENCH_NATIVE_BIN)) && defined(CLI) && !defined(SIMU)
 static std::atomic<bool> benchUpdateRequested{false};
 
 void requestBenchUpdate()
@@ -199,7 +199,7 @@ void handleUsbConnection()
 #if defined(STM32) && !defined(SIMU)
 
   static bool _pluggedUsb = false;
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2)) && defined(CLI) && !defined(SIMU)
   static bool forceBenchCli = [] {
     const auto command = abnormalRebootBenchCommand();
     if (command == REBOOT_CMD_BENCH_CLI) abnormalRebootTakeBenchCommand();
@@ -227,7 +227,7 @@ void handleUsbConnection()
   }
 
   if (!_usbDisabled && !usbStarted() && usbPlugged()) {
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2)) && defined(CLI) && !defined(SIMU)
     if (forceBenchCli) setSelectedUsbMode(USB_SERIAL_MODE);
 #endif
     if (getSelectedUsbMode() == USB_UNSELECTED_MODE) {
@@ -249,7 +249,7 @@ void handleUsbConnection()
       }
 #if defined(USB_SERIAL)
       else if (getSelectedUsbMode() == USB_SERIAL_MODE) {
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && defined(CLI) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2)) && defined(CLI) && !defined(SIMU)
         serialInit(SP_VCP, forceBenchCli ? UART_MODE_CLI : serialGetMode(SP_VCP));
 #else
         serialInit(SP_VCP, serialGetMode(SP_VCP));
@@ -665,7 +665,7 @@ static bool inUsbMassStorage()
 
 static void systemMain()
 {
-#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_NATIVE_BIN)) && defined(CLI) && !defined(SIMU)
+#if ((((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))) || defined(BENCH_NATIVE_BIN)) && defined(CLI) && !defined(SIMU)
   if (benchUpdateRequested.exchange(false)) {
     watchdogSuspend(2000);
     logsShutdown();

@@ -1284,7 +1284,7 @@ int cliMemoryInfo(const char ** argv)
 }
 #endif
 
-#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_NATIVE_BIN)) && !defined(SIMU)
+#if ((((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))) || defined(BENCH_NATIVE_BIN)) && !defined(SIMU)
 void requestBenchUpdate();
 
 void cliReportBenchFlashSaveFailure()
@@ -1403,7 +1403,7 @@ static bool validBenchFile(uint32_t expected)
 int cliReboot(const char ** argv)
 {
 #if !defined(SIMU)
-#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_NATIVE_BIN)) && !defined(SIMU)
+#if ((((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))) || defined(BENCH_NATIVE_BIN)) && !defined(SIMU)
 #if defined(BENCH_NATIVE_BIN)
   if (argv[1] && (!strcmp(argv[1], "check") || !strcmp(argv[1], "bin"))) {
     uint32_t crc;
@@ -1462,7 +1462,7 @@ int cliSet(const char **argv)
   }
 #endif
   if (!argv[1]) return -1;
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2)) && !defined(SIMU)
   if (!strcmp(argv[1], "bench")) {
     if (cliSerialDriver != UsbSerialPort.uart ||
         !usbStarted() || getSelectedUsbMode() != USB_SERIAL_MODE ||
@@ -2811,7 +2811,7 @@ const CliCommand cliCommands[] = {
 #if defined(PDM_CLOCK)
   { "rec", cliRecord, "<filename> [<seconds>]" },
 #endif
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2)) && !defined(SIMU)
   { "reboot", cliReboot, "[wdt|uf2]" },
 #elif defined(BENCH_NATIVE_BIN)
 #ifdef MONO_RENDER_PROBE

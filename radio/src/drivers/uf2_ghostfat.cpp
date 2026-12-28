@@ -240,7 +240,7 @@ static FAT_BootBlock const BootBlock = {
 static uf2_fat_write_state_t _uf2_write_state;
 static uint32_t _flash_sz;
 
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))
 static bool preserveBootloader = false;
 
 void uf2_fat_preserve_bootloader()
@@ -282,7 +282,7 @@ static inline bool is_firmware_valid(firmware_description_t const* fw_desc)
          is_address_in_firmware((uintptr_t)fw_desc->reset_handler);
 }
 
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))
 bool uf2_fat_application_valid()
 {
     return is_firmware_valid(reinterpret_cast<const firmware_description_t *>(APP_START_ADDRESS));
@@ -461,7 +461,7 @@ int uf2_fat_write_block(uint32_t block_no, uint8_t *data)
     }
 
     bool skipBootloaderBlock = false;
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))
     if (preserveBootloader) {
         if (!bl->numBlocks || bl->numBlocks >= UF2_MAX_BLOCKS ||
             bl->blockNo >= bl->numBlocks) return -1;
@@ -515,7 +515,7 @@ int uf2_fat_write_block(uint32_t block_no, uint8_t *data)
           uint32_t len = bl->payloadSize;
           uint8_t* data = (uint8_t*)bl->data;
           if (drv->program(addr, data, len) < 0) return -1;
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))
           if (addr == APP_START_ADDRESS && len == 256) wr_st->app_start_written = true;
 #endif
         }

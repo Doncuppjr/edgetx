@@ -49,7 +49,7 @@ int  usbPlugged();
 void usbInit();
 void usbStart();
 void usbStop();
-#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_NATIVE_BIN))
+#if ((((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2))) || defined(BENCH_NATIVE_BIN))
 void usbDisconnectForReset();
 #endif
 bool usbStarted();

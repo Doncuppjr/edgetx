@@ -41,7 +41,7 @@ bool suspendI2CTasks = false;
 void bootloaderUF2(bool benchUpdate)
 {
   BootloaderState state = ST_START;
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2)) && !defined(SIMU)
   static constexpr uint32_t USB_WRITE_SETTLE_MS = 3000;
   uint32_t completedAt = 0;
   const auto completeBenchUpdate = [] {
@@ -57,7 +57,7 @@ void bootloaderUF2(bool benchUpdate)
   uint32_t next_frame = time_get_ms();
 
   for (;;) {
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2)) && !defined(SIMU)
     if (benchUpdate) watchdogSuspend(300);
 #endif
 
@@ -102,7 +102,7 @@ void bootloaderUF2(bool benchUpdate)
           suspendI2CTasks = false;
 
 #endif
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2)) && !defined(SIMU)
           if (benchUpdate && state == ST_FLASH_DONE) completeBenchUpdate();
 #endif
           state = (state == ST_FLASH_DONE) ? ST_REBOOT : ST_START;
@@ -124,7 +124,7 @@ void bootloaderUF2(bool benchUpdate)
         } else {
           uint32_t progress = (wr_st->num_written * 100) / wr_st->num_blocks;
           if (wr_st->num_written == wr_st->num_blocks) {
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2)) && !defined(SIMU)
             if (benchUpdate &&
                 (!wr_st->app_start_written || !uf2_fat_application_valid())) {
               uf2_fat_reset_state();
@@ -140,7 +140,7 @@ void bootloaderUF2(bool benchUpdate)
         }
       } else if (state == ST_FLASH_DONE) {
         bootloaderDrawScreen(state, 100);
-#if defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH) && !defined(SIMU)
+#if ((defined(PCBTX16SMK3) && defined(UART4_POSE_AUDIO_BENCH)) || defined(BENCH_TX15_UF2)) && !defined(SIMU)
         if (benchUpdate && time_get_ms() - completedAt >= USB_WRITE_SETTLE_MS) {
           completeBenchUpdate();
           usbDisconnectForReset();
