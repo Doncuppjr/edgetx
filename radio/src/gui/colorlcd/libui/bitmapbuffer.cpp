@@ -491,6 +491,35 @@ void BitmapBuffer::drawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h,
   }
 #if !defined(BOOT)
   else if (canvas) {
+#if defined(ETX_LV96)
+    // LVGL 8 rounded the alpha to eight-step increments, then divided
+    // premultiplied channels by 255. LVGL 9's /32 mix drifts on overlaps.
+    auto* buf = lv_canvas_get_draw_buf(canvas);
+    if (opacity > 0 && opacity < OPACITY_MAX && buf &&
+        buf->header.cf == LV_COLOR_FORMAT_RGB565) {
+      const unsigned alpha = (rect_dsc.bg_opa + 4u) & ~7u;
+      const unsigned inv = 255u - alpha;
+      const uint16_t fg = COLOR_VAL(flags);
+      RGB_SPLIT(fg, r, g, b);
+      uint16_t last = fg, result = fg;
+      for (int row = y; row < y + h; ++row) {
+        auto* line = buf->data + row * buf->header.stride;
+        auto* dst = reinterpret_cast<uint16_t*>(line) + x;
+        for (int col = 0; col < w; ++col) {
+          if (dst[col] != last) {
+            last = dst[col];
+            RGB_SPLIT(last, br, bg, bb);
+            result = RGB_JOIN((r * alpha + br * inv) / 255u,
+                              (g * alpha + bg * inv) / 255u,
+                              (b * alpha + bb * inv) / 255u);
+          }
+          dst[col] = result;
+        }
+      }
+      lv_obj_invalidate(canvas);
+      return;
+    }
+#endif
     lv_canvas_draw_rect(canvas, coords.x1, coords.y1, coords.x2 - coords.x1 + 1,
                         coords.y2 - coords.y1 + 1, &rect_dsc);
   }
