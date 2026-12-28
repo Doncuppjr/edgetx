@@ -3,7 +3,7 @@
 #include "render_probe.h"
 #include <atomic>
 #ifdef ETX_WIDGET_TEXT_PROBE
-namespace widgetText { void start(unsigned); void report(unsigned*); }
+namespace widgetText { void start(unsigned); void report(uint32_t*); }
 static unsigned requestedCache;
 #endif
 unsigned dmaProbeMode;

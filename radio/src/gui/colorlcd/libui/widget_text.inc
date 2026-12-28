@@ -31,7 +31,7 @@ void damage(const lv_area_t& area)
 }
 void reset() { for(auto& e:entries)e.font=nullptr; }
 void start(unsigned m) { mode=m; hits=misses=bad=clipped=0;reset(); }
-void report(unsigned *out)
+void report(uint32_t *out)
 {
   out[0]=hits;out[1]=misses;out[2]=bad;out[3]=clipped;
 }
