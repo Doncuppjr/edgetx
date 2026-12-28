@@ -22,6 +22,9 @@
 #include "lcd.h"
 
 #include <lvgl/lvgl.h>
+#if defined(SIMU) && defined(ETX_LV96)
+#include <thread>
+#endif
 
 #include "bitmapbuffer.h"
 #include "board.h"
@@ -232,6 +235,15 @@ static void init_lvgl_disp_drv()
                          sizeof(LCD_FIRST_FRAME_BUFFER),
                          direct ? LV_DISPLAY_RENDER_MODE_DIRECT : LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(disp_drv, flushLcd);
+#if defined(SIMU)
+  // LVGL 9 calls the wait hook once. SDL can stop before the final frame.
+  lv_display_set_flush_wait_cb(disp_drv, [](lv_display_t* display) {
+    while (display->flushing) {
+      if (lcd_wait_cb) lcd_wait_cb(display);
+      std::this_thread::yield();
+    }
+  });
+#endif
   lv_display_add_event_cb(disp_drv, perfRenderEvent, LV_EVENT_RENDER_START, nullptr);
   lv_display_add_event_cb(disp_drv, perfRenderEvent, LV_EVENT_RENDER_READY, nullptr);
 #else
