@@ -22,6 +22,7 @@ extern "C" int etx_panel_copy(void *buf, const lv_area_t *area, const void *src)
   const size_t bytes = (end - area->y1) * pitch;
 #ifdef LIVE_RENDER_PROBE
   if (dmaProbeMode == 6) return 0;
+  RP_SCOPE(75, nullptr);
   const auto start = rp_time();
 #endif
   auto map = panelMap(buf);
