@@ -12,6 +12,17 @@ struct Input {
   unsigned count = 0;
   bool valid = true;
 
+  // Preload whole bytes without consuming them. At the end of a stream
+  // even a short final code may be valid with less than 15 bits available.
+  void refill()
+  {
+    while (count < 15 && left) {
+      bits |= uint32_t(*src++) << count;
+      --left;
+      count += 8;
+    }
+  }
+
   unsigned take(unsigned n)
   {
     while (count < n) {
@@ -66,10 +77,45 @@ struct Tree {
   }
 };
 
+// Canonical codes are transmitted most significant bit first, but the
+// input reservoir consumes low bits first. Replicate short codes over
+// every possible suffix. Zero entries use the full canonical tree.
+static void buildIndex(uint16_t* index, unsigned width, const uint16_t* counts,
+                       const uint16_t* symbols)
+{
+  const unsigned size = 1u << width;
+  for (unsigned i = 0; i < size; ++i) index[i] = 0;
+  unsigned code = 0;
+  for (unsigned len = 1; len <= width; ++len) {
+    code <<= 1;
+    for (unsigned i = 0; i < counts[len]; ++i, ++code) {
+      unsigned reversed = 0;
+      for (unsigned j = 0; j < len; ++j)
+        reversed = (reversed << 1) | ((code >> j) & 1);
+      unsigned entry = (*symbols++ << 4) | len;
+      for (unsigned j = reversed; j < size; j += 1u << len) index[j] = entry;
+    }
+  }
+}
+
+template<unsigned N, unsigned Size>
+static unsigned lookup(Input& in, const Tree<N>& tree, const uint16_t (&index)[Size])
+{
+  if (in.count < 15) in.refill();
+  unsigned entry = index[in.bits & (Size - 1)];
+  unsigned len = entry & 15;
+  if (!len || len > in.count) return tree.read(in);
+  in.bits >>= len;
+  in.count -= len;
+  return entry >> 4;
+}
+
 struct Tables {
   Tree<288> literal;
   Tree<32> distance;
   uint8_t lengths[320];
+  uint16_t literals[1 << 10];
+  uint16_t distances[1 << 7];
 
   bool init(Input& in, unsigned type)
   {
@@ -104,11 +150,13 @@ struct Tables {
   }
 };
 
+// All output adapters share one workspace. Only the menus task decodes.
+static Tables tables;
+
 template<class Output>
 static bool decode(const uint8_t* src, unsigned bytes, Output out, unsigned size)
 {
   // Font construction runs serially on the UI thread. Keep tables off its stack.
-  static Tables tables;
   Input in{src, bytes};
   unsigned pos = 0;
   bool last;
@@ -117,16 +165,18 @@ static bool decode(const uint8_t* src, unsigned bytes, Output out, unsigned size
     unsigned type = in.take(2);
     if (!in.valid || type == 3) return false;
     if (type == 0) {
-      in.take(in.count);
+      in.take(in.count & 7);
       unsigned n = in.take(16);
-      if (in.take(16) != (n ^ 65535u) || n > size - pos || n > in.left)
+      if (in.take(16) != (n ^ 65535u) || n > size - pos || n > in.left + in.count / 8)
         return false;
       while (n--) out[pos++] = in.take(8);
       continue;
     }
     if (!tables.init(in, type)) return false;
+    buildIndex(tables.literals, 10, tables.literal.counts, tables.literal.symbols);
+    buildIndex(tables.distances, 7, tables.distance.counts, tables.distance.symbols);
     for (;;) {
-      unsigned sym = tables.literal.read(in);
+      unsigned sym = lookup(in, tables.literal, tables.literals);
       if (!in.valid || sym > 285) return false;
       if (sym == 256) break;
       if (sym < 256) {
@@ -139,7 +189,7 @@ static bool decode(const uint8_t* src, unsigned bytes, Output out, unsigned size
         35,43,51,59,67,83,99,115,131,163,195,227,258};
       unsigned k = sym - 257;
       unsigned n = base[k] + in.take(k < 8 || k == 28 ? 0 : k / 4 - 1);
-      unsigned d = tables.distance.read(in);
+      unsigned d = lookup(in, tables.distance, tables.distances);
       if (!in.valid || d >= 30) return false;
       unsigned extra = d < 4 ? 0 : d / 2 - 1;
       unsigned back = d < 4 ? d + 1 : 1 + ((2 + (d & 1)) << extra) + in.take(extra);
@@ -150,6 +200,6 @@ static bool decode(const uint8_t* src, unsigned bytes, Output out, unsigned size
       }
     }
   } while (!last);
-  return in.valid && !in.left && pos == size;
+  return in.valid && !in.left && in.count < 8 && pos == size;
 }
 }  // namespace fontinflate
