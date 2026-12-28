@@ -1,3 +1,4 @@
+#include "stamp.h"
 #include "gui/colorlcd/panel_damage.h"
 #include "render_probe.h"
 #include <atomic>
@@ -191,6 +192,11 @@ static int probeRow(const char *arg)
 
 static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
+ if (argv[1] && !strcmp(argv[1],"version")) {
+   cliSerialPrint("render " GIT_STR " LVGL %u.%u.%u", LVGL_VERSION_MAJOR,
+                  LVGL_VERSION_MINOR, LVGL_VERSION_PATCH);
+   return 0;
+ }
  if (argv[1] && !strcmp(argv[1],"row")) return probeRow(argv[2]);
  if(!argv[1]||argv[1][0]<'0' ||argv[1][0]>'8'){cliSerialPrint("probe 0 idle 1 full 2 band 3 light 4 lightfull 5-6 menu 7-8 channels. Suffix x exclusive, u staged without tile reuse, b original copy, k verify panel, s SW, v verify, c copy, f fill");return 0;}
  if(state.load()==3 && argv[1][1]=='r')goto dump;
