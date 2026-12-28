@@ -1,0 +1,20 @@
+# Use generated files only in the application. The bootloader keeps stock fonts.
+if(TRANSLATIONS MATCHES "^(CN|TW|JP)$")
+  string(TOLOWER "${TRANSLATIONS}" lang)
+  target_compile_definitions(firmware PRIVATE ETX_FONT_DELTA)
+  get_target_property(app_sources firmware SOURCES)
+  set(pack "${port_dir}/pack_font.py")
+  foreach(src IN LISTS app_sources)
+    if(src MATCHES "fonts/lvgl/std/lv_font_${lang}_(L|XS|XXS|bold_STD|bold_XL)[.]c$")
+      get_filename_component(name "${src}" NAME)
+      get_filename_component(input "${src}" ABSOLUTE)
+      set(output "${port_out}/${name}")
+      add_custom_command(OUTPUT "${output}"
+        COMMAND "${Python3_EXECUTABLE}" "${pack}" "${input}" "${output}"
+        DEPENDS "${input}" "${pack}" VERBATIM)
+      list(REMOVE_ITEM app_sources "${src}")
+      list(APPEND app_sources "${output}")
+    endif()
+  endforeach()
+  set_property(TARGET firmware PROPERTY SOURCES "${app_sources}")
+endif()

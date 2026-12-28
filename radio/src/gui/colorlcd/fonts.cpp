@@ -380,6 +380,14 @@ void decompressFont(int idx, etxLvglFont* fonts)
   LZ4_decompress_safe((const char*)etxFont->compressed, (char*)next,
                       etxFont->comp_size, etxFont->uncomp_size);
 
+#if defined(ETX_FONT_DELTA)
+  // Restore the original descriptor bytes once, before relocating pointers.
+  if (const unsigned stride = etxFont->delta_stride) {
+    for (unsigned i = stride; i < etxFont->glyph_bitmap; ++i)
+      next[i] += next[i - stride];
+  }
+#endif
+
   // Rebuild the lv_font_t structure
   // Relocate pointers
   lvglFont->get_glyph_dsc = lv_font_get_glyph_dsc_fmt_txt;
