@@ -110,9 +110,12 @@ static void replay(uint16_t* screen, const lv_area_t& a, const Entry& e,
   }
   panelDamage(screen, &r);
 }
-static bool draw(lv_layer_t* layer, lv_draw_label_dsc_t& d, const char* text,
+static bool draw(lv_draw_ctx_t* layer, lv_draw_label_dsc_t& d, const char* text,
                  int x, int y, LcdFlags flags, lv_point_t& size)
 {
+#ifdef ETX_LV96
+  if (!layer) return false;
+  const auto& clip = layer->_clip_area;
   if (!mode || !layer || layer->parent || layer->draw_task_head || recording ||
       (flags & (CENTERED | RIGHT)) || !*text || !layer->draw_buf ||
       layer->buf_area.x1 || layer->buf_area.y1 ||
@@ -120,6 +123,14 @@ static bool draw(lv_layer_t* layer, lv_draw_label_dsc_t& d, const char* text,
       layer->color_format != LV_COLOR_FORMAT_RGB565)
     return false;
   void* base = layer->draw_buf->data;
+#else
+  if (!mode || !layer || recording || !layer->clip_area || !layer->buf_area ||
+      layer->buf_area->x1 || layer->buf_area->y1 ||
+      lv_area_get_width(layer->buf_area) != LCD_W ||
+      (flags & (CENTERED | RIGHT)) || !*text) return false;
+  const auto& clip = *layer->clip_area;
+  void* base = layer->buf;
+#endif
   if (base != LCD_FIRST_FRAME_BUFFER && base != LCD_SECOND_FRAME_BUFFER)
     return false;
   auto screen = static_cast<uint16_t*>(base);
@@ -131,8 +142,8 @@ static bool draw(lv_layer_t* layer, lv_draw_label_dsc_t& d, const char* text,
   for (; i < slots; ++i) {
     auto& e = entries[i];
     if (e.font == d.font && e.x == x && e.y == y && e.flags == flags &&
-        contains(e.clip, layer->_clip_area) &&
-        contains(layer->_clip_area, e.clip) && !strcmp(e.text, text))
+        contains(e.clip, clip) &&
+        contains(clip, e.clip) && !strcmp(e.text, text))
       break;
   }
   if (i == slots) {
@@ -143,7 +154,7 @@ static bool draw(lv_layer_t* layer, lv_draw_label_dsc_t& d, const char* text,
   if (size.x <= 0 || size.y <= 0) return false;
   lv_area_t coords{x, y, x + size.x - 1, y + size.y - 1};
   lv_area_t visible;
-  if (!lv_area_intersect(&visible, &coords, &layer->_clip_area)) {
+  if (!_lv_area_intersect(&visible, &coords, &clip)) {
     ++clipped;
     return true;
   }
@@ -151,7 +162,7 @@ static bool draw(lv_layer_t* layer, lv_draw_label_dsc_t& d, const char* text,
   lv_area_t screenArea{0, 0, LCD_W - 1, LCD_H - 1};
   lv_area_t a{(x - 2) & ~1, y - 1, (coords.x2 + 2) | 1, coords.y2 + 1};
   lv_area_t padded = a;
-  if (!lv_area_intersect(&a, &padded, &layer->_clip_area) ||
+  if (!_lv_area_intersect(&a, &padded, &clip) ||
       !contains(screenArea, a) ||
       (unsigned)lv_area_get_width(&a) * lv_area_get_height(&a) > capacity)
     return false;
@@ -200,14 +211,17 @@ static bool draw(lv_layer_t* layer, lv_draw_label_dsc_t& d, const char* text,
   recording = true;
   lv_draw_label(layer, &d, &coords, text, nullptr);
   recording = false;
-  if (safe && !layer->draw_task_head) {
+#ifdef ETX_LV96
+  if (layer->draw_task_head) safe = false;
+#endif
+  if (safe) {
     transfer(screen, a, e.data + bytes / 2);
     e = {d.font,
          x,
          y,
          flags,
          size,
-         layer->_clip_area,
+         clip,
          changedBounds(a, e.data, e.data + bytes / 2),
          e.data,
          {}};

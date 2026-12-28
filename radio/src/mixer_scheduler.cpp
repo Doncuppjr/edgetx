@@ -87,8 +87,14 @@ struct MixerSchedule {
 
 static MixerSchedule mixerSchedules[NUM_MODULES];
 
+#ifdef ETX_WIDGET_TEXT_PROBE
+extern bool renderBench1k();
+#endif
 uint16_t getMixerSchedulerPeriod()
 {
+#ifdef ETX_WIDGET_TEXT_PROBE
+  if (renderBench1k()) return 1000;
+#endif
 #if defined(HARDWARE_INTERNAL_MODULE)
   if (mixerSchedules[INTERNAL_MODULE].period) {
     return mixerSchedules[INTERNAL_MODULE].period;

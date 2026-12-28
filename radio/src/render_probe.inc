@@ -5,6 +5,23 @@
 #ifdef ETX_WIDGET_TEXT_PROBE
 namespace widgetText { void start(unsigned); void report(uint32_t*); }
 static unsigned requestedCache;
+static std::atomic<unsigned> benchUntil{0};
+static volatile uint32_t intervalSum;
+bool renderBench1k()
+{
+  const auto until = benchUntil.load();
+  return until && int32_t(until - timersGetMsTick()) > 0;
+}
+static void reportSync()
+{
+  const auto& sync = getModuleSyncStatus(INTERNAL_MODULE);
+  cliSerialPrint("RF int=%u ext=%u crsf=%u elrs=%u valid=%u requested=%u lag=%d baud=%lu",
+    unsigned(mixerSchedulerGetPeriod(INTERNAL_MODULE)),
+    unsigned(mixerSchedulerGetPeriod(EXTERNAL_MODULE)),
+    unsigned(isModuleCrossfire(INTERNAL_MODULE)), unsigned(isModuleELRS(INTERNAL_MODULE)),
+    unsigned(sync.isValid()), unsigned(sync.refreshRate), int(sync.inputLag),
+    (unsigned long)INT_CROSSFIRE_BAUDRATE);
+}
 #endif
 unsigned dmaProbeMode;
 static unsigned requestedDmaMode;
@@ -124,7 +141,11 @@ extern "C" void rp_widget(const void *key,const char *name,unsigned zone,unsigne
 }
 extern "C" void rp_mix(uint32_t t){
  if(state.load()!=2)return;
- if(lastmix){unsigned d=t-lastmix;mc++;if(d>maxgap)maxgap=d;if(d<mingap)mingap=d;
+ if(lastmix){unsigned d=t-lastmix;mc++;
+#ifdef ETX_WIDGET_TEXT_PROBE
+ intervalSum+=d;
+#endif
+ if(d>maxgap)maxgap=d;if(d<mingap)mingap=d;
  unsigned k=d<900?0:d<950?1:d<990?2:d<=1010?3:d<=1050?4:d<=1100?5:d<=1250?6:d<=1500?7:d<=2000?8:9;
  gaps[k]++;}
  lastmix=t;if(DMA2D->CR & DMA2D_CR_START)busy++;
@@ -154,6 +175,7 @@ extern "C" void rp_startloop(){
   memset(dmaStats,0,sizeof(dmaStats));
   dmaProbeMode=requestedDmaMode;
 #ifdef ETX_WIDGET_TEXT_PROBE
+  intervalSum=0;
   widgetText::start(requestedCache);
 #endif
   stockRenderer=requestedStock;
@@ -174,6 +196,7 @@ extern "C" void rp_endloop(){
  cur=nullptr;
  if(++n==N || portGET_RUN_TIME_COUNTER_VALUE()-started>=8000000){rp_screen(mode,n,1);if (dmaProbeMode == 8) panelResetDamage();stockRenderer=false;dmaProbeMode=0;overdraw=3;
 #ifdef ETX_WIDGET_TEXT_PROBE
+ benchUntil.store(0);
  widgetText::report(dmaStats);
  widgetText::start(1);
 #endif
@@ -215,6 +238,7 @@ static int cliProbe(const char **argv){
  if(state.load()==1||state.load()==2){cliSerialPrint("Busy");return 0;}
 #ifdef ETX_WIDGET_TEXT_PROBE
  if (argv[1] && !strcmp(argv[1],"period")) {
+   reportSync();
    cliSerialPrint("Mixer period %u us", unsigned(getMixerSchedulerPeriod()));
    return 0;
  }
@@ -243,10 +267,27 @@ static int cliProbe(const char **argv){
    case 'c': requestedDmaMode=5; break; // copies alone
    default: requestedDmaMode=2;
  }
+#ifdef ETX_WIDGET_TEXT_PROBE
+ // Explicit one-shot bench run. Keep module feedback intact, time out even
+ // if the UI task stalls, and exclude the timer transition from sampling.
+ if (argv[1][1] && !strcmp(argv[1]+2,"1k")) {
+   if (!isModuleCrossfire(INTERNAL_MODULE) || INT_CROSSFIRE_BAUDRATE < 400000 ||
+       mixerSchedulerGetPeriod(EXTERNAL_MODULE)) {
+     reportSync();
+     return -1;
+   }
+   benchUntil.store(timersGetMsTick()+11000);
+   vTaskDelay(pdMS_TO_TICKS(150));
+   cliSerialPrint("Bench period %u us",unsigned(getMixerSchedulerPeriod()));
+ }
+#endif
  mode=argv[1][0]-'0'; state.store(1);
  for(int i=0;i<1300 && state.load()!=3;i++)vTaskDelay(pdMS_TO_TICKS(10));
  if(state.load()!=3){cliSerialPrint("Probe timeout");return 0;}
 dump:
+#ifdef ETX_WIDGET_TEXT_PROBE
+ cliSerialPrint("INTERVAL_SUM %lu", (unsigned long)intervalSum);
+#endif
  cliSerialPrint("RP %u %u %lu %lu %lu %lu %lu",mode,n,(unsigned long)SystemCoreClock,(unsigned long)mc,(unsigned long)mingap,(unsigned long)maxgap,(unsigned long)busy);
  cliSerialPrint("DMA %lu %lu %lu %lu %lu %lu",dmaStats[0],dmaStats[1],dmaStats[2],dmaStats[3],dmaStats[4],dmaStats[5]);
  cliSerialPrint("IRQ %lu %lu %lu",(unsigned long)irqn,(unsigned long)irqsum,(unsigned long)irqmax);
