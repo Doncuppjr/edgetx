@@ -81,6 +81,7 @@ set(FATFS_DIR ${THIRDPARTY_DIR}/FatFs)
 set(RADIO_BIN_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 configure_file(stamp.h.in stamp.h @ONLY)
+include(diagnostics.cmake)
 
 if(PCB STREQUAL X12S OR PCB STREQUAL X10)
   include(targets/horus/CMakeLists.txt)
@@ -719,8 +720,12 @@ if(ETX_RADIO_LV96)
       LV_MEM_POOL_INCLUDE="etx_pool.h" LV_MEM_POOL_ALLOC=get_lvgl_mem)
   endforeach()
 endif()
-include(render_probe.cmake)
 set(F4_FONT_LANGUAGE "" CACHE STRING "F407 font set (CN, TW, JP) or paired benchmark (CNA, CNB, TWA, TWB, JPA)")
+set(F4_TILE_ARCHIVE "" CACHE FILEPATH "Optional headless RGB565 LVGL benchmark archive")
+if(COMMAND etx_configure_probes)
+  etx_configure_probes()
+endif()
+include(render_probe.cmake)
 if(F4_FONT_LANGUAGE MATCHES "^(CN|TW|JP|CN[AB]|TW[AB]|JPA)$" AND MONO_RENDER_PROBE AND
    BENCH_NATIVE_BIN AND CLI AND CPU_TYPE_FULL STREQUAL "STM32F407xG" AND
    LCD_DRIVER STREQUAL "lcd_driver_spi.cpp" AND NOT SIMU)
@@ -738,7 +743,6 @@ if(F4_FONT_LANGUAGE MATCHES "^(CN|TW|JP|CN[AB]|TW[AB]|JPA)$" AND MONO_RENDER_PRO
   target_sources(firmware PRIVATE "${assets}")
   target_compile_definitions(firmware PRIVATE F4_FONT_PROBE)
 endif()
-set(F4_TILE_ARCHIVE "" CACHE FILEPATH "Optional headless RGB565 LVGL benchmark archive")
 if(F4_TILE_ARCHIVE AND MONO_RENDER_PROBE AND BENCH_NATIVE_BIN AND CLI AND
    CPU_TYPE_FULL STREQUAL "STM32F407xG" AND LCD_DRIVER STREQUAL "lcd_driver_spi.cpp" AND NOT SIMU)
   target_compile_definitions(firmware PRIVATE F4_TILES)
@@ -824,7 +828,11 @@ if(FW_LTO)
 endif()
 
 set(fw_script "${LINKER_DIR}/${LINKER_SCRIPT}")
-if(((LIVE_RENDER_PROBE AND PCB STREQUAL "TX16SMK3") OR (ETX_RADIO_LV96 AND PCB STREQUAL "TX15")) AND TARGET_LINKER_DIR STREQUAL "stm32h750_sdram")
+# An explicitly selected ITCM bench baseline must survive switching probes off.
+if(TARGET_LINKER_DIR STREQUAL "stm32h750_sdram" AND
+   ((PCB STREQUAL "TX16SMK3" AND (LIVE_RENDER_PROBE OR
+     (UART4_POSE_AUDIO_BENCH AND ETX_RADIO_LV96 AND BENCH_MIXER_ITCM))) OR
+    (ETX_RADIO_LV96 AND PCB STREQUAL "TX15")))
   option(BENCH_MIXER_ITCM "Place the scheduler wake path in H750 instruction RAM" ON)
   if(BENCH_MIXER_ITCM)
     include(mixer_itcm.cmake)

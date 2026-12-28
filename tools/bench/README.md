@@ -6,6 +6,95 @@ Disconnect actuators and receivers, back up the SD card and settings, use
 stable power and retain physical bootloader recovery. Do not fly this build.
 The capture scripts never install firmware. The two update helpers below do.
 
+## Selecting diagnostics
+
+Use this branch for bench work. Normal builds default to `ETX_DIAGNOSTICS=OFF`.
+This selector controls the render, Lua, mono, tile and font probes. It does
+not select a bootloader, change saved settings, or enable unrelated logging.
+The USB lifecycle is independent. Use a bench **off** profile for a baseline
+that keeps unattended updates. Do not install a normal distribution image
+when you need the bench update loop.
+
+With the prerequisites below and LV9 exported, run one of these from the
+repository root. Each helper invocation needs a fresh output directory.
+
+    bash tools/bench/build.sh mk3-9-off ../mk3-control
+    bash tools/bench/build.sh mk3-9-elrs ../mk3-elrs
+    bash tools/bench/build.sh tx15-9-frame ../tx15-frame
+    bash tools/bench/build.sh tx15-9-off ../tx15-control
+    bash tools/bench/build.sh gx12-off ../gx12-control
+    bash tools/bench/build.sh gx12-JPA ../gx12-font
+
+| CMake value | Helper profile | Enabled measurements |
+|---|---|---|
+| OFF | mk3-V-off, tx15-V-off, gx12-off | USB lifecycle only for the selected bench |
+| FRAME | mk3-V-frame, tx15-V-frame | UI frames and mixer timing |
+| PAINT | mk3-V-paint, tx15-V-paint | Drawing components |
+| PIPELINE | mk3-V-pipeline, tx15-V-pipeline | Draw pipeline and widgets |
+| ELRS | mk3-V-elrs, tx15-V-elrs | Pipeline plus Lua tool timing |
+| DETAIL | mk3-8-dma | Detailed 8.x draw hooks with DMA2D |
+| MONO | gx12 | Monochrome display and mixer timing |
+| FONT | gx12-TAG | MONO with F4_FONT_LANGUAGE set to TAG |
+| TILES | gx12-tiles | MONO with a supplied F4_TILE_ARCHIVE |
+
+V is 8 or 9. For the font tags and tile archive see the recipes below.
+The Mk3 helper also enables trainer timing on instrumented builds.
+The TX15 needs its own UF2 loader and updater. Never run mk3.sh on a TX15.
+
+For manual ARM builds use `-DETX_DIAGNOSTICS=FRAME` or another table value.
+ON selects FRAME on supported color targets and MONO on supported mono
+targets. Include CLI and USB_SERIAL. The TX15 needs BENCH_TX15_UF2, the
+Mk3 needs UART4_POSE_AUDIO_BENCH and BLUETOOTH, and the mono path needs
+BENCH_NATIVE_BIN, an STM32F407xG and the SPI display driver. ELRS needs LUA.
+These profiles target hardware. Native builds omit radio probes. Legacy
+individual probe flags remain available when the selector is absent.
+In a warm tree explicitly select the new profile or OFF. OFF overrides
+cached render and mono probe flags, while loader options stay independent.
+Use fresh output directories when switching boards or LVGL versions.
+
+### Reference build costs
+
+Release on ARM GNU 14.2 with the same revision and timestamp. These are
+changes from the corresponding USB-enabled bench OFF profile. The static
+totals use ELF data plus BSS, including external SDRAM where present.
+The font image includes the paired JP assets. The Mk3 ELRS profile includes
+trainer timing. These numbers describe the whole selected profile.
+
+| Profile | Additional BIN bytes | Additional static bytes |
+|---|---:|---:|
+| gx12-JPA | 418,276 | 10,040 |
+| tx15-9-frame | 5,948 | 122,752 |
+| mk3-9-elrs | 15,104 | 1,005,516 |
+
+At fixed revision e799532c with the selector changes applied locally,
+plain Release BINs with probes off matched the pre-change builds byte
+for byte on these three radios. This comparison holds the bench branch
+constant. It does not compare this branch to upstream main.
+
+### Automation contract
+
+A successful helper build writes `diagnostics.json` in the output directory.
+Schema 1 gives the board, profile, Git revision, BIN or UF2 transport,
+artifact sizes and SHA-256 digests, and read-only CLI checks. Use a clean
+checkout for reproducible revision IDs. Compare the binary digest as well
+as the revision because different profiles share a commit. Inspect an
+existing helper build without accessing USB with
+
+    python3 tools/bench/manifest.py ../tx15-frame --expect tx15-9-frame
+    python3 -m unittest discover -s tools/bench -p 'test*.py'
+
+The report checks the local build configuration and image markers. It cannot
+prove a radio booted. Use the target-specific updater, verify the device
+identity, wait for USB CLI to return, then run the checks and capture script.
+The report contains no device credentials, serial numbers or local paths.
+
+When adding a probe, register its profile and capability checks in
+`radio/src/diagnostics.cmake`. Guard both the measured code and its CLI
+handler. Add the helper mapping, manifest checks, offline test and replay
+recipe here. Compare a fixed-revision Release build with identical flags and
+SOURCE_DATE_EPOCH before and after, including the OFF case. Record the
+firmware size and static memory change, then check the target's update loop.
+
 ## CJK flash and rendering comparison
 
 [Compare five font layouts on the Mk2 and replay the GX12 F407 rendering captures](cjk/README.md).
