@@ -1301,6 +1301,9 @@ static bool benchUsb()
          getSelectedUsbMode() == USB_SERIAL_MODE;
 }
 #ifdef MONO_RENDER_PROBE
+#ifdef F4_FONT_PROBE
+#include "font_probe.inc"
+#endif
 static int cliMono(const char **argv)
 {
   using namespace mono;
@@ -2812,6 +2815,9 @@ const CliCommand cliCommands[] = {
   { "reboot", cliReboot, "[wdt|uf2]" },
 #elif defined(BENCH_NATIVE_BIN)
 #ifdef MONO_RENDER_PROBE
+#ifdef F4_FONT_PROBE
+  { "fonts", cliFonts, "check|run|idle" },
+#endif
   { "mono", cliMono, "start|diff|read" },
 #endif
   { "bput", cliBinPut, "<offset> <size>" },

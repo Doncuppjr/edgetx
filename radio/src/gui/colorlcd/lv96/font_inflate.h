@@ -104,7 +104,8 @@ struct Tables {
   }
 };
 
-static bool decode(const uint8_t* src, unsigned bytes, uint8_t* out, unsigned size)
+template<class Output>
+static bool decode(const uint8_t* src, unsigned bytes, Output out, unsigned size)
 {
   // Font construction runs serially on the UI thread. Keep tables off its stack.
   static Tables tables;

@@ -694,6 +694,19 @@ if(ETX_RADIO_LV96)
   endforeach()
 endif()
 include(render_probe.cmake)
+set(F4_FONT_LANGUAGE "" CACHE STRING "Optional F407 font timing set (CN, TW, JP)")
+if(F4_FONT_LANGUAGE MATCHES "^(CN|TW|JP)$" AND MONO_RENDER_PROBE AND
+   BENCH_NATIVE_BIN AND CLI AND CPU_TYPE_FULL STREQUAL "STM32F407xG" AND
+   LCD_DRIVER STREQUAL "lcd_driver_spi.cpp" AND NOT SIMU)
+  set(assets "${CMAKE_CURRENT_BINARY_DIR}/font_assets.inc")
+  file(GLOB font_inputs CONFIGURE_DEPENDS "${RADIO_SRC_DIR}/fonts/lvgl/std/lv_font_*.c")
+  add_custom_command(OUTPUT "${assets}"
+    COMMAND "${Python3_EXECUTABLE}" -B "${RADIO_SRC_DIR}/font_probe.py"
+            "${F4_FONT_LANGUAGE}" "${assets}"
+    DEPENDS font_probe.py gui/colorlcd/lv96/pack_font.py ${font_inputs} VERBATIM)
+  target_sources(firmware PRIVATE "${assets}")
+  target_compile_definitions(firmware PRIVATE F4_FONT_PROBE)
+endif()
 set(F4_TILE_ARCHIVE "" CACHE FILEPATH "Optional headless RGB565 LVGL benchmark archive")
 if(F4_TILE_ARCHIVE AND MONO_RENDER_PROBE AND BENCH_NATIVE_BIN AND CLI AND
    CPU_TYPE_FULL STREQUAL "STM32F407xG" AND LCD_DRIVER STREQUAL "lcd_driver_spi.cpp" AND NOT SIMU)

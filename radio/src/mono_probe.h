@@ -7,7 +7,7 @@
 // counters while Running. CLI reads completed windows outside the timed path.
 namespace mono {
 constexpr unsigned count = 128;
-enum State { Idle, Start, Compare, Tiles, Running, Done };
+enum State { Idle, Start, Compare, Tiles, Running, Done, Fonts };
 #ifdef F4_TILES
 extern bool tiles;
 extern uint32_t results[count][4];
@@ -16,7 +16,7 @@ struct Frame {
   uint32_t begin, system, gui, wait, draw, lcd, total, home, changed, pages, sent;
 };
 struct Mix {
-  uint32_t last, samples, sum, low, high, over15, over2, over3, over5, work, peak;
+  uint32_t last, samples, sum, low, high, over15, over2, over3, over5, work, peak, near10, near50;
 };
 extern std::atomic<State> state;
 extern Frame frames[count];
@@ -27,9 +27,12 @@ void finish();
 void compare(const uint8_t* buf);
 inline void mixer(uint32_t start, uint32_t duration)
 {
-  if (state.load() != Running) return;
+  auto mode = state.load();
+  if (mode != Running && mode != Fonts) return;
   if (mix.samples) {
     auto dt = start - mix.last;
+    mix.near10 += dt >= 990 && dt <= 1010;
+    mix.near50 += dt >= 950 && dt <= 1050;
     mix.sum += dt;
     if (dt < mix.low) mix.low = dt;
     if (dt > mix.high) mix.high = dt;
