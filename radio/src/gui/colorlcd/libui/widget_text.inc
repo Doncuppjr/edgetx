@@ -2,6 +2,7 @@
 // Entries hold both sides of the blend so transparent text is never copied
 // across a changed background. No LVGL object or draw-task pointers retained.
 #include "../panel_damage.h"
+extern pixel_t LCD_FIRST_FRAME_BUFFER[], LCD_SECOND_FRAME_BUFFER[];
 namespace widgetText {
 constexpr unsigned slots = 64, capacity = 2048;
 struct Entry {
