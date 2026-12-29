@@ -1,6 +1,109 @@
-# EdgeTX bench development
+# EdgeTX contributor guide
 
-## Unattended build and flash
+This guide covers EdgeTX firmware, Companion and simulator work. Read the relevant directory instructions and the current branch before editing. Preserve any local bench and recovery instructions. This document grants no permission to publish, change radio settings or flash a device.
+
+## Keep project knowledge current
+
+Whenever you discover or correct a core concept, organizational convention, implementation method, invariant, or repeatable troubleshooting or verification procedure, update the relevant AGENTS.md during the same task. Include findings made while debugging, reviewing a PR or interpreting a hardware result.
+
+1. Verify the finding against current source, a test, or a reproducible observation. Use model output and historical discussions as leads. Check whether the proposed change actually merged and still applies.
+2. Put a project-wide rule here. Put subsystem detail in the nearest applicable AGENTS.md and link it here when the location would be hard to find. Keep host names, device identifiers and recovery settings in the local bench guide.
+3. State what to do, why it matters, how to verify it and when it applies. Cite a path and symbol, test, commit or PR. Label branch-specific behavior. Correct or remove superseded advice in place.
+4. Before finishing, ask whether another contributor would have to rediscover anything learned in this task. Add missing guidance, check its references, and mention the update in the handoff. If nothing new was learned, leave the file alone.
+
+Use one short entry per durable finding. Link longer design notes, measurements and runbooks. Keep temporary errors, open hypotheses, personal data, secrets and private discussions out. Keep unrelated guide edits local or in a separate documentation change. If writes are unavailable, supply a proposed entry and identify the destination.
+
+**Example entry**
+
+> **Unexpected mixer period.** Read the module requests before attributing a timing change to UI work. In radio/src/mixer_scheduler.cpp, `getMixerSchedulerPeriod()` checks the internal request before the external request, then the applicable USB joystick and default periods. Verify the active configuration and measured intervals on the same model before and after the change.
+
+## Start with scope and evidence
+
+- Record the repository, branch, base SHA, working tree status and submodule revisions. Preserve unrelated edits. Check local instructions in each affected tree.
+- State the user-visible outcome, board capabilities, affected build profiles and smallest acceptance test. Reproduce defects on the intended base whenever possible.
+- Follow a working example across configuration, implementation, callers, persistence and tests. Use `git log -S` or -G and `git blame` to find the originating change. Follow linked PRs for rejected approaches and constraints.
+- When the optional EdgeTX decision database is available, join decisions.id to evidence.id. Search decision, reason and question, then inspect the linked evidence URL, SHA, kind and date. A review question, experiment or unconfirmed merge is not project policy. Prefer current code and tests when historical advice differs.
+- Keep each upstream PR focused on one reviewable change. Separate a dependency migration from performance recovery, storage changes, optional diagnostics and local automation. Preserve working experiments separately. See [the migration scope review](https://github.com/EdgeTX/edgetx/pull/8367#issuecomment-8163245317).
+
+## Find the owner of a change
+
+Paths below are relative to the EdgeTX checkout. Use the definitions in the checked-out revision, especially across release and experimental branches.
+
+| Area | Start here | Trace next |
+|---|---|---|
+| Target selection | radio/src/CMakeLists.txt | PCB and PCBREV, target CMake definitions, FLAVOUR, CPU, GUI_DIR and board sources |
+| Board resources | radio/src/boards/hw_defs/ and radio/src/targets/ | Board wiring, driver selection, generated definitions and enabled build options |
+| Serial and GNSS | radio/src/serial.cpp, radio/src/gps.cpp | radio/src/gps_nmea.cpp, radio/src/gps_ubx.cpp, port configuration, display, telemetry and Lua |
+| Scheduling | radio/src/tasks.cpp, radio/src/mixer_scheduler.cpp | radio/src/mixer.cpp, radio/src/pulses/ and module feedback |
+| Protocols | radio/src/pulses/ and radio/src/telemetry/ | Frame validation, synchronization, sensor identity, units and consumers |
+| Model and radio settings | radio/src/datastructs.h, radio/src/storage/sdcard_yaml.cpp | radio/src/storage/yaml/, Companion storage and round-trip tests |
+| Color display | radio/src/gui/colorlcd/ | LvglWrapper.cpp, lcd.cpp, libui/, board LCD driver and simulator flush |
+| Script interfaces | radio/src/lua/ | Registration, feature guards, widget callbacks, telemetry queues and SD-card scripts |
+| Desktop and web | companion/src/firmwares/boardjson.cpp, companion/src/storage/yaml.cpp, fw.json | Hardware capability data, generated radio lists and simulator configurations |
+| Build and test | docs/building/, Justfile, radio/src/tests/ | tools/commit-tests.sh, .github/workflows/build_fw.yml and codegen_drift.yml |
+| Boot and recovery | radio/src/bootloader/CMakeLists.txt, target boot sources | Linker layout, image format, physical recovery and return to application |
+
+## Hardware and feature boundaries
+
+- Inventory eligible targets from the board and port definitions. Check direction, pins, power or enable signals, supported baud rates, DMA, available RAM and flash. Keep wiring quirks in target definitions. Share behavior through capability checks.
+- Keep receiver model and protocol independent of handset identity. Verify a working resource is actually exposed by the build. A header can exist while the AUX port is disabled. A defined baud rate alone does not complete a GPS integration. See [V12 AUX](https://github.com/EdgeTX/edgetx/pull/7761) and [GX15 GPS](https://github.com/EdgeTX/edgetx/pull/7747).
+- Trace supported settings through firmware, Companion, saved data and readback. Prefer capabilities derived from firmware and its selected options over a second family table. See [Companion capabilities](https://github.com/EdgeTX/edgetx/pull/7881).
+- For GPS and RIO work, use shared GNSS data and settings APIs where present. Test onboard and compatible AUX receivers, satellite data, Lua, configuration readback and persistence. Check each consumer for a narrower board guard.
+- Keep essential timing, transactions and recovery in firmware. Put optional diagnostics and visualizations in standalone Lua tools when a small API suffices. Gate nonessential firmware diagnostics behind a default-off build option suitable for CloudBuild. Register APIs only where supported. Tools should explain missing capabilities. Coordinate distributable scripts with EdgeTX/edgetx-sdcard.
+
+## Timing, telemetry and persistence
+
+- Record internal and external module requests, RF packet rate, receiver state, USB mode and actual mixer period. A 150 Hz request corresponds to about 6,667 microseconds. Do not infer the reason from a script or screen alone. Never silently force a rate to improve a comparison.
+- Compare matched windows with and without the workload. Report sample count, interval range, jitter or late intervals, and mixer execution time separately. Equal averages can hide outliers.
+- Check framing, scaling, signedness, precision, sensor identity and units at both ends. Keep GPS and barometric altitude distinct. See [CRSF altitude](https://github.com/EdgeTX/edgetx/pull/6995) and [Ghost heading](https://github.com/EdgeTX/edgetx/pull/7883).
+- For shared telemetry queues, enumerate every producer and consumer, including interrupt and task contexts. Verify locking, lifetime, overflow and reset behavior on every path. See [Lua telemetry review](https://github.com/EdgeTX/edgetx/pull/7773).
+- For new persisted fields test old data, defaults, reset, sparse entries, save, reload, power cycle and Companion round trips. Exercise absent and malformed fields. See [script data persistence](https://github.com/EdgeTX/edgetx/pull/7562).
+
+## Display and performance
+
+- Establish the checked-out LVGL revision from .gitmodules and `git submodule status`. Inspect the application and loader link maps separately. On the migration snapshot 32591679, the color application and simulator use LVGL 9.6.1 while the loader retains LVGL 8. This distinction is specific to [PR 8367](https://github.com/EdgeTX/edgetx/pull/8367).
+- Trace invalidation, object traversal, draw submission, blending, buffer ownership, flush completion and display transfer separately. Check rotation, clipping, partial flushes, final-buffer swap and simulator shutdown with a pending flush.
+- Verify pixel format, alpha rounding, stride, odd widths, allocation lifetime and buffer ownership. Keep reference screenshots intact when diagnosing a regression. Test transparent overlaps and repeated screen creation and destruction.
+- On cached targets document CPU and DMA ownership and cache maintenance before enabling hardware acceleration. Profile layout and redraws before adding caches. See [H7 cache history](https://github.com/EdgeTX/edgetx/pull/6310) and [busy list layout](https://github.com/EdgeTX/edgetx/pull/4861).
+- Separate flash storage, startup decompression, runtime glyph rendering and dynamic memory. Preserve the existing LZ4 baseline for comparisons. Check CN, TW and JP on constrained F429 targets even if English links.
+- Match compiler, optimization level, fonts, scene, board, resolution, model and timing. Separate warm-up and pixel verification from timed samples. Report medians, tail latency and repeatability. Headless F4 tests exclude physical display transfer. Emulator instruction counts and hardware elapsed time measure different things.
+
+## Build, generation and validation
+
+Initialize submodules in a clean checkout before building. Inspect local submodule changes before updating an existing checkout. Use the host setup in docs/building/ and the workflow for the branch. Example from the repository root for a TX15 release build with Lua and a separate native simulator build on Linux:
+
+~~~sh
+git submodule update --init --recursive
+cmake -S . -B build/tx15 -G Ninja -DPCB=TX15 -DLUA=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build/tx15 --target firmware
+cmake -S . -B build/sim-tx15 -G Ninja -DEdgeTX_SUPERBUILD=OFF \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchain/native.cmake" -DNATIVE_BUILD=ON \
+  -DDISABLE_COMPANION=ON -DPCB=TX15 -DLUA=ON -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/sim-tx15 --target simu gtests-radio
+(cd build/sim-tx15 && ./gtests-radio)
+~~~
+
+These commands are for upstream build verification. Use the dedicated bench profiles for hardware deployment.
+
+- Keep separate build directories for different targets, revisions, languages and diagnostic profiles. Reconfigure a warm tree after source changes. Verify the embedded revision, CMake cache and linker map. A previous BIN can survive a failed build.
+- Use the Justfile as the index of generators. Run the applicable recipe and inspect generated diffs. Use `just gen-yaml` for YAML parsers, `just gen-fonts` for fonts, `just gen-radios` for the web radio list and `just gen-simstr` for simulator strings. Avoid unrelated generated churn.
+- Run `just check` for radio macros and hardware definitions. Check `git diff --check` and the staged diff. Use targeted tests first, then the relevant suite and CI matrix.
+- Build each eligible target and a representative ineligible target. Verify disabled and enabled configurations. Measure flash and static SRAM deltas for optional firmware features. Report actual linked sizes and overflow amounts separately. Identify the missing capability or build blocker for exclusions.
+- Test eligible features on available hardware, including TX15 and TX16S Mk3 where applicable. Distinguish compilation, simulator checks and hardware tests. A green CI run covers only the configurations it actually built.
+
+## Bench boundary and handoff
+
+Preserve unattended updates on all test builds. Keep bench-only commands and loader modifications separate from normal distribution and unrelated PRs. Consult the bench runbook below and [diagnostic branch](https://github.com/Doncuppjr/edgetx/tree/codex/lvgl96-bench/tools/bench) before flashing.
+
+- Build verified source on rtx3090 and use AiPal for USB identity, verification, flashing and live checks when using this bench. Check storage health first. Stop before writes on I/O errors, an aborted journal or a dead controller.
+- Match serial number, board identity, image profile, source SHA and artifact SHA-256. Preserve the installed loader and physical recovery path. Keep saved USB and warning changes confined to the authorized bench model.
+- TX16S Mk3 and TX15 use their own matching UF2 lifecycle tools. Never interchange images or rely on serial alone. GX12 uses native USB/BIN. Never send reboot dfu or reboot uf2 to GX12. Require a successful read-only preflight, verified application CRC and unchanged loader CRC.
+- Require automatic CLI return, a real version or status response and feature checks. Verify an ordinary reboot after loader or USB setting changes. A completed file copy proves only transfer.
+- End with the commit, build profiles, boards built, hardware tested, tests passed or blocked, remaining risks, and any new AGENTS.md knowledge. Keep artifacts and raw data outside the source diff unless they belong to the requested change.
+
+## EdgeTX bench development
+
+### Unattended build and flash
 
 - Use rtx3090 as the default EdgeTX build host when the exact branch,
   source commit and toolchain are staged. Keep a warm build tree. Use
@@ -21,7 +124,7 @@
   reboot as well as an unattended UF2 cycle. Use physical recovery only
   after diagnosing the USB or startup failure.
 
-## GX12 unattended USB/BIN updates
+### GX12 unattended USB/BIN updates
 
 Preserve the native USB/BIN loop in every GX12 test build, including debug,
 profiling and release tests. Keep the Mk3 UF2 loop intact. Never send
@@ -67,7 +170,7 @@ Keep the installed loader and physical trim-button recovery available.
    SD browser with stable power. Reverify installed CRCs, ordinary reboot
    and an unattended cycle. Never overwrite the loader in a routine update.
 
-## Hardware coverage and review
+### Hardware coverage and review
 
 - Enumerate eligible targets from board and port definitions. Gate on
   peripheral direction, pin routing, power/enable signals, DMA and baud
@@ -86,7 +189,7 @@ Keep the installed loader and physical trim-button recovery available.
   telemetry ratio, at K1000 when the bench receiver supports it. Attribute
   missed updates separately at the RF module, receiver and UI.
 
-## RIO and tracking reference
+### RIO and tracking reference
 
 Use a 200 Hz Mk3 Monitor feed and Yacht at 2.5 ms SCI on LE 2M for bench
 comparisons. Keep USB CLI available while RIO uses BLE. Use the latest
@@ -99,7 +202,7 @@ until the right horizontal gimbal wire is repaired.
 [Anchor firmware and bench findings](https://github.com/Doncuppjr/anchor/blob/main/AGENT.md) ·
 [Yacht firmware guide](https://github.com/Doncuppjr/yacht/blob/main/AGENT.md)
 
-## Current stack and release checks
+### Current stack and release checks
 
 The reference Mk3 uses AUX2/USART3 with the nRF54L15 Anchor at verified 4 Mbaud, and the Fold3 connects to Anchor over BLE. Yacht tracks independently at 2.5 ms SCI on LE 2M. The TX15 nRF52840/AUX3 setup remains the earlier reference. Use the capability and board definitions when selecting a port, and verify the actual pin and enable route. [Cross-project hardware matrix](docs/demos/TX15-ANCHOR-YACHT-PIPELINE.md)
 
