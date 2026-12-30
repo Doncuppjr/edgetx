@@ -61,6 +61,9 @@ Paths below are relative to the EdgeTX checkout. Use the definitions in the chec
 
 ## Display and performance
 
+- For LVGL migrations, update the existing `radio/src/gui/colorlcd/lv_conf.h`. Use current APIs at call sites, resolve deprecation warnings and keep necessary adapters in `LvglWrapper.h`. Avoid shadowing the library's `lvgl.h` or masking API renames with macros. [Maintainer review](https://github.com/EdgeTX/edgetx/pull/8367#issuecomment-8201924691)
+- LVGL 9 can render a queued label after its event callback returns. In `libui/file_browser.cpp`, keep the filename offset intact and use a separate descriptor for the icon. Size date and time labels from font line height and recheck outline padding when changing renderer versions.
+- Verify the live clock, focused model name and Storage list at both 480×320 and 800×480. Use a live widget or theme editor for the clock. A theme thumbnail can contain a static image. [Regression examples](https://github.com/EdgeTX/edgetx/pull/8367#issuecomment-8203006924)
 - Establish the checked-out LVGL revision from .gitmodules and `git submodule status`. Inspect the application and loader link maps separately. On the migration snapshot 32591679, the color application and simulator use LVGL 9.6.1 while the loader retains LVGL 8. This distinction is specific to [PR 8367](https://github.com/EdgeTX/edgetx/pull/8367).
 - Trace invalidation, object traversal, draw submission, blending, buffer ownership, flush completion and display transfer separately. Check rotation, clipping, partial flushes, final-buffer swap and simulator shutdown with a pending flush.
 - Verify pixel format, alpha rounding, stride, odd widths, allocation lifetime and buffer ownership. Keep reference screenshots intact when diagnosing a regression. Test transparent overlaps and repeated screen creation and destruction.
@@ -102,6 +105,10 @@ Preserve unattended updates on all test builds. Keep bench-only commands and loa
 - End with the commit, build profiles, boards built, hardware tested, tests passed or blocked, remaining risks, and any new AGENTS.md knowledge. Keep artifacts and raw data outside the source diff unless they belong to the requested change.
 
 ## EdgeTX bench development
+
+- Check pack voltage before flashing and periodically during extended runs. USB enumeration and a saved setting permitting charging do not establish that the battery is gaining charge. Stop on abnormal voltage or emergency mode. Verify power independently before attributing a reset to the UI.
+- The bench TX15 and Mk3 can report the same USB serial. Match the model-specific serial device path, storage identity and UF2 Board-ID. After reboot, query the running revision and use a command supported by that build.
+- A live framebuffer can change during serial readback. If bands appear, repeat with shorter reads (two rows worked on the TX15) and compare with the physical display or a synchronized snapshot before reporting a rendering defect.
 
 ### Unattended build and flash
 
